@@ -1,0 +1,351 @@
+// The Settings page (⌘,): API keys for the cloud engines, saved in the macOS login Keychain.
+// Every control has visible text that matches its accessibility name, for people and agents.
+
+import SwiftUI
+
+/// A Save, Remove or Test result for one engine.
+struct KeyMessage: Equatable {
+    let text: String
+    let isError: Bool
+
+    init(_ text: String, isError: Bool = false) {
+        self.text = text
+        self.isError = isError
+    }
+}
+
+/// What's typed in the key fields. Kept outside the view: the Command Line Tools toolchain lacks
+/// the SwiftUI macro plugin that @State needs. Cleared after a successful save.
+@MainActor
+final class KeyDrafts: ObservableObject {
+    static let shared = KeyDrafts()
+
+    @Published var doubaoAPIKey = ""
+    @Published var doubaoResourceID = ""
+    @Published var deepSeekAPIKey = ""
+}
+
+/// The Settings window (⌘,): one toolbar tab per group, in the standard macOS style.
+struct SettingsView: View {
+    @EnvironmentObject private var model: BoomModel
+
+    var body: some View {
+        TabView {
+            ProvidersSettings()
+                .tabItem { Label("TTS API Providers", systemImage: "waveform") }
+            VoicesSettings()
+                .tabItem { Label("Voices", systemImage: "person.wave.2") }
+            GeneralSettings()
+                .tabItem { Label("General", systemImage: "gearshape") }
+        }
+        .background(WindowReader { model.attachSettings($0) })
+    }
+}
+
+/// TTS API Providers: keys for the cloud engines.
+struct ProvidersSettings: View {
+    @EnvironmentObject private var model: BoomModel
+    @ObservedObject private var drafts = KeyDrafts.shared
+
+    var body: some View {
+        Form {
+            Section {
+                keyField("API key", "Doubao API key", Credentials.doubaoAPIKey, $drafts.doubaoAPIKey)
+                row("Resource ID") {
+                    TextField("Doubao resource ID", text: $drafts.doubaoResourceID, prompt: Text(resourcePrompt))
+                        .help("Optional. Leave blank for seed-tts-2.0.")
+                }
+                actions(.cloud, save: saveDoubao)
+            } header: {
+                header("Doubao (Volcengine)", .cloud)
+            } footer: {
+                Text("Use an API key from the Volcengine console.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
+                keyField("API key", "DeepSeek API key", Credentials.deepSeekAPIKey, $drafts.deepSeekAPIKey)
+                actions(.deepseek, save: saveDeepSeek)
+            } header: {
+                header("DeepSeek", .deepseek)
+            }
+
+            Section {
+                Text("""
+                export DOUBAO_API_KEY="…"
+                export DOUBAO_RESOURCE_ID="…"
+                export DEEPSEEK_API_KEY="…"
+                """)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .accessibilityLabel("Environment variable lines for ~/.zshrc")
+            } header: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Use environment variables")
+                    Text("Prefer the terminal? Add the lines you need to ~/.zshrc, then reopen Sonic Boom.")
+                        .font(.body).fontWeight(.regular).foregroundStyle(.secondary)
+                }
+            } footer: {
+                Text("DOUBAO_RESOURCE_ID is optional. Keys saved above are used first; they are kept in your macOS login Keychain (item \"Sonic Boom\"), never in files or logs.")
+                    .font(.body).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 540)
+        .fixedSize(horizontal: false, vertical: true)
+        .onAppear {
+            if drafts.doubaoResourceID.isEmpty {
+                drafts.doubaoResourceID = model.savedValue(Credentials.doubaoResourceID) ?? ""
+            }
+        }
+    }
+
+    // MARK: Pieces
+
+    private func header(_ title: String, _ engine: EngineKind) -> some View {
+        let source = model.keySource(engine)
+        return HStack {
+            Text(title)
+            Spacer()
+            Text("Key: \(source.label)")
+                .font(.caption)
+                .foregroundStyle(source == .none ? Color.orange : Color.secondary)
+                .accessibilityLabel("\(title) key: \(source.label)")
+        }
+    }
+
+    /// A password field; a saved key shows only as "Saved ••••1a2b" in the empty field.
+    /// `spoken` is the accessibility name: it says which engine, since both have an "API key".
+    private func keyField(_ label: String, _ spoken: String, _ name: String, _ text: Binding<String>) -> some View {
+        let saved = model.savedValue(name).map { "Saved " + Credentials.masked($0) } ?? ""
+        return row(label) { SecureField(spoken, text: text, prompt: Text(saved)) }
+    }
+
+    /// A label in a fixed column and a bordered field after it, so every field's text starts at the
+    /// same place (a grouped form would otherwise right-align it). The field keeps its own
+    /// title as its accessibility name.
+    private func row<Field: View>(_ label: String, @ViewBuilder field: () -> Field) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .frame(width: 92, alignment: .leading)
+                .accessibilityHidden(true)
+            field()
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)   // a visible box to type in
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var resourcePrompt: String {
+        model.shellValue(Credentials.doubaoResourceID) ?? "seed-tts-2.0"
+    }
+
+    private func actions(_ engine: EngineKind, save: @escaping () -> Void) -> some View {
+        let message = model.keyMessages[engine]
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Button("Save", action: save)
+                    .accessibilityLabel("Save \(engine.label) keys")
+                Button("Test") { model.testKey(engine) }
+                    .disabled(model.keySource(engine) == .none)
+                    .accessibilityLabel("Test \(engine.label)")
+                    .help("Speaks a short line with this engine.")
+                Button("Remove saved keys") { Task { await model.saveKeys(engine, [:]) } }
+                    .disabled(model.keySource(engine) != .saved)
+                    .accessibilityLabel("Remove saved \(engine.label) keys")
+                Spacer()
+            }
+            if let message {
+                Text(message.text)
+                    .font(.caption)
+                    .foregroundStyle(message.isError ? Color.red : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // MARK: Saving
+
+    private func saveDoubao() {
+        let values = [
+            Credentials.doubaoAPIKey: drafts.doubaoAPIKey,
+            Credentials.doubaoResourceID: drafts.doubaoResourceID,
+        ]
+        guard Credentials.isComplete(.cloud, in: values) else {
+            model.showKeyMessage(.cloud, "Enter the Doubao API key.", isError: true)
+            return
+        }
+        Task {
+            await model.saveKeys(.cloud, values)
+            if model.keySource(.cloud) == .saved {
+                drafts.doubaoAPIKey = ""
+            }
+        }
+    }
+
+    private func saveDeepSeek() {
+        let values = [Credentials.deepSeekAPIKey: drafts.deepSeekAPIKey]
+        guard Credentials.isComplete(.deepseek, in: values) else {
+            model.showKeyMessage(.deepseek, "Enter the DeepSeek API key.", isError: true)
+            return
+        }
+        Task {
+            await model.saveKeys(.deepseek, values)
+            if model.keySource(.deepseek) == .saved { drafts.deepSeekAPIKey = "" }
+        }
+    }
+}
+
+// MARK: - Voices
+
+/// What's typed in each provider's "add a voice" field, and the last refusal. Kept here rather than
+/// in view @State: the Command Line Tools toolchain lacks the SwiftUI macro plugin that @State needs.
+final class VoiceDrafts: ObservableObject {
+    static let shared = VoiceDrafts()
+    @Published var text: [String: String] = [:]
+    @Published var message: [String: String] = [:]
+
+    func binding(_ engine: EngineKind) -> Binding<String> {
+        Binding(get: { self.text[engine.rawValue] ?? "" },
+                set: { self.text[engine.rawValue] = $0; self.message[engine.rawValue] = nil })
+    }
+}
+
+/// Voices: voice IDs saved per provider, offered in the window's Voice ID list.
+struct VoicesSettings: View {
+    @EnvironmentObject private var model: BoomModel
+    @ObservedObject private var drafts = VoiceDrafts.shared
+
+    var body: some View {
+        Form {
+            ForEach(Credentials.cloudEngines) { engine in
+                Section {
+                    ForEach(engine.builtInVoices, id: \.self) { id in
+                        HStack {
+                            Text(id)
+                                .font(.system(.body, design: .monospaced))
+                                .textSelection(.enabled)
+                            Spacer()
+                            Text("Built-in")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.secondary.opacity(0.12)))
+                                .help("Comes with Sonic Boom and can't be removed.")
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(id), built-in \(engine.label) voice")
+                    }
+                    ForEach(model.savedVoices(for: engine), id: \.self) { id in
+                        HStack {
+                            Text(id)
+                                .font(.system(.body, design: .monospaced))
+                                .textSelection(.enabled)
+                            Spacer()
+                            Button("Remove") { model.removeSavedVoice(id, for: engine) }
+                                .accessibilityLabel("Remove \(id) from \(engine.label) voices")
+                        }
+                    }
+                    addRow(engine)
+                } header: {
+                    Text(title(engine))
+                } footer: {
+                    Text("Every voice here is offered in the window's Voice ID list. Built-in voices can't be removed.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 540)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func title(_ engine: EngineKind) -> String {
+        engine == .cloud ? "Doubao (Volcengine)" : "DeepSeek"
+    }
+
+    private func addRow(_ engine: EngineKind) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                TextField("New \(engine.label) voice ID", text: drafts.binding(engine),
+                          prompt: Text("Paste a voice ID"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    .onSubmit { add(engine) }
+                Button("Add") { add(engine) }
+                    .accessibilityLabel("Add \(engine.label) voice")
+            }
+            if let message = drafts.message[engine.rawValue] {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func add(_ engine: EngineKind) {
+        let typed = drafts.text[engine.rawValue] ?? ""
+        if let refusal = model.addSavedVoice(typed, for: engine) {
+            drafts.message[engine.rawValue] = refusal
+        } else {
+            drafts.text[engine.rawValue] = ""
+        }
+    }
+}
+
+/// Settings ▸ General (0.5.1): the daily update check.
+struct GeneralSettings: View {
+    @EnvironmentObject private var model: BoomModel
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Check for updates once a day", isOn: $model.checkForUpdates)
+                    .disabled(model.updatesOffByEnvironment)
+                    .accessibilityLabel("Check for updates once a day")
+                HStack {
+                    Button("Check Now") { Task { await model.checkNowFromSettings() } }
+                        .disabled(model.isCheckingForUpdates)
+                    if model.isCheckingForUpdates {
+                        ProgressView().controlSize(.small)
+                    }
+                    if let message = model.updateCheckMessage {
+                        Text(message)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
+                LabeledContent("Installed version", value: model.currentVersion)
+                LabeledContent("Last checked", value: lastChecked)
+            } header: {
+                Text("Updates")
+            } footer: {
+                Text(footer)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 540)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var lastChecked: String {
+        guard let date = model.updateCache.lastChecked else { return "Never" }
+        return date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    private var footer: String {
+        if model.updatesOffByEnvironment {
+            return "Turned off by \(Updates.offVariable) in your environment. Check Now still works."
+        }
+        return "Sonic Boom asks GitHub for the latest release, nothing else is sent. When there's a newer one, "
+            + "the window and boom tell you; update by running \(BoomModel.updateCommand) in Terminal."
+    }
+}

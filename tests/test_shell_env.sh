@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Tests for app/ShellEnvironment.swift: reading ~/.zshrc settings through a pipe, never a file.
+# Each case runs under `env -i`, so values can only come from the zshrc being tested.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+cat > "$TMP/main.swift" <<'EOF'
+import Foundation
+// usage: probe <timeout> [NAME | ?NAME ...]   (?NAME reports presence only, never the value)
+let args = CommandLine.arguments
+let started = Date()
+let env = ShellEnvironment.capture(timeout: Double(args[1]) ?? 10)
+print(String(format: "elapsed=%.1f", Date().timeIntervalSince(started)))
+guard let env else { print("result=nil"); exit(0) }
+print("result=ok")
+for name in args.dropFirst(2) {
+    if name.hasPrefix("?") {
+        let key = String(name.dropFirst())
+        print("\(key)=\(env[key] == nil ? "<missing>" : "<present>")")
+    } else {
+        print("\(name)=\(env[name].map { $0.replacingOccurrences(of: "\n", with: "\\n") } ?? "<missing>")")
+    }
+}
+EOF
+swiftc -O -o "$TMP/probe" "$ROOT/app/ShellEnvironment.swift" "$TMP/main.swift" 2>&1 | grep -E 'error' && exit 1
+
+pass=0 fail=0
+check() {  # check NAME OUTPUT EXPECTED_SUBSTRING
+    if [[ "$2" == *"$3"* ]]; then pass=$((pass + 1)); echo "ok   $1"
+    else fail=$((fail + 1)); echo "FAIL $1 (wanted: $3)"; printf '     %s\n' "$2"; fi
+}
+zshrc() {  # zshrc DIR CONTENT — make a ZDOTDIR with this .zshrc
+    mkdir -p "$1"; printf '%s\n' "$2" > "$1/.zshrc"
+}
+probe() {  # probe ZDOTDIR TIMEOUT NAMES...
+    local dir="$1"; shift
+    env -i HOME="$TMP" ZDOTDIR="$dir" PATH=/usr/bin:/bin TMPDIR="$TMP/tmp" "$TMP/probe" "$@"
+}
+mkdir -p "$TMP/tmp"
+
+zshrc "$TMP/plain" 'export BOOM_TEST_KEY=s3cret-value'
+check "reads an export from .zshrc" "$(probe "$TMP/plain" 10 BOOM_TEST_KEY)" "BOOM_TEST_KEY=s3cret-value"
+
+zshrc "$TMP/noisy" $'echo "Welcome banner"; printf "stray\\0bytes"\nexport BOOM_TEST_KEY=after-noise'
+check "ignores .zshrc output" "$(probe "$TMP/noisy" 10 BOOM_TEST_KEY)" "BOOM_TEST_KEY=after-noise"
+
+zshrc "$TMP/tricky" $'export BOOM_TEST_MULTI=$\'a=b\\nline two\''
+check "keeps '=' and newlines in values" "$(probe "$TMP/tricky" 10 BOOM_TEST_MULTI)" 'BOOM_TEST_MULTI=a=b\nline two'
+
+zshrc "$TMP/holder" $'sleep 30 &!\nexport BOOM_TEST_KEY=held'
+out="$(probe "$TMP/holder" 10 BOOM_TEST_KEY)"
+check "background job holding the pipe: value" "$out" "BOOM_TEST_KEY=held"
+check "background job holding the pipe: no wait" "$out" "elapsed=0."
+
+zshrc "$TMP/hang" 'sleep 30'
+out="$(probe "$TMP/hang" 2)"
+check "hanging .zshrc: gives up" "$out" "result=nil"
+check "hanging .zshrc: after the timeout" "$out" "elapsed=2."
+
+check "no files written to the temp folder" "$(ls -A "$TMP/tmp" | wc -l | tr -d ' ')" "0"
+
+# The real ~/.zshrc: cloud keys load with no inherited environment (as for a Dock-launched app).
+if grep -q 'DOUBAO_API_KEY' "$HOME/.zshrc" 2>/dev/null; then
+    out="$(env -i HOME="$HOME" PATH=/usr/bin:/bin "$TMP/probe" 10 '?DOUBAO_API_KEY')"
+    check "real ~/.zshrc: Doubao API key loads" "$out" "DOUBAO_API_KEY=<present>"
+fi
+
+echo "$pass passed, $fail failed"
+((fail == 0))

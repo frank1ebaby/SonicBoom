@@ -1,0 +1,349 @@
+// The one player for everything the window and the `boom` CLI send. A new message cuts off the
+// one still playing; mute stops speech and refuses new messages; if a cloud engine fails or goes
+// quiet for 5 s, at any point, the whole message is spoken with macOS `say` instead.
+
+import Foundation
+
+enum LineStatus: Equatable, Sendable {
+    case speaking, spoken, interrupted, muted
+    case fellBack(String)
+    case failed(String)
+
+    var label: String {
+        switch self {
+        case .speaking: return "speaking…"
+        case .spoken: return "spoken"
+        case .interrupted: return "interrupted"
+        case .muted: return "muted"
+        case .fellBack: return "spoken (macOS built-in voice)"
+        case .failed: return "failed"
+        }
+    }
+
+    /// Fixed word for the speech log, kept stable when the on-screen label changes.
+    var logWord: String {
+        switch self {
+        case .fellBack: return "spoken_(macOS_say)"
+        default: return label.replacingOccurrences(of: " ", with: "_")
+        }
+    }
+
+    var reason: String? {
+        switch self {
+        case .fellBack(let r), .failed(let r): return r
+        default: return nil
+        }
+    }
+}
+
+enum SpeakReply: Equatable, Sendable {
+    case accepted(UUID)
+    case muted
+    case empty
+}
+
+@MainActor
+final class SpeechController {
+    nonisolated static let maxCharacters = 800
+    nonisolated static let tooLongNotice = "This message is too long to read aloud."
+
+    /// The user's shell environment (credentials), loaded once by the app.
+    var environment: [String: String] = [:]
+    var onStatus: ((UUID, LineStatus) -> Void)?
+
+    // Seams for tests: where audio goes, how engines are built, how `say` runs.
+    var makeSink: @Sendable () throws -> AudioSink = { try PCMPlayer() }
+    var makeEngine: (EngineKind, String, [String: String]) throws -> PCMEngine = EngineFactory.make
+    var runSay: @Sendable (String, String) async throws -> Void = { try await SayRunner.speak($0, voice: $1) }
+
+    /// Seconds without new audio before a cloud engine is abandoned for macOS say.
+    var audioTimeout: TimeInterval = 5
+
+    let log: SpeechLog
+    /// The app saves this in settings.json; the controller only enforces it.
+    private(set) var muted: Bool
+    private var current: Task<Void, Never>?
+    private var currentSink: LazySink?
+
+    init(log: SpeechLog = SpeechLog(), muted: Bool = false) {
+        self.log = log
+        self.muted = muted
+    }
+
+    func setMuted(_ value: Bool) {
+        muted = value
+        if value { stop() }
+    }
+
+    /// Stops whatever is playing, right now.
+    func stop() {
+        currentSink?.stop()
+        current?.cancel()
+        current = nil
+        currentSink = nil
+    }
+
+    /// Starts speaking and returns at once; progress is reported through `onStatus`.
+    @discardableResult
+    func speak(_ text: String, engine: EngineKind, voice: String) -> SpeakReply {
+        if muted { return .muted }
+        var cleaned = TextCleaner.clean(text)
+        guard !cleaned.isEmpty else { return .empty }
+        let tooLong = cleaned.count > Self.maxCharacters
+        if tooLong { cleaned = Self.tooLongNotice }
+
+        stop()
+        let id = UUID()
+        let voice = voice.isEmpty ? engine.defaultVoice : voice
+        let sink = LazySink(make: makeSink)
+        currentSink = sink
+        onStatus?(id, .speaking)
+        current = Task { [weak self] in
+            await self?.run(id: id, text: cleaned, engine: engine, voice: voice, sink: sink, tooLong: tooLong)
+        }
+        return .accepted(id)
+    }
+
+    /// Waits for the current message to finish (tests).
+    func waitForCurrent() async { await current?.value }
+
+    private func run(id: UUID, text: String, engine kind: EngineKind, voice: String,
+                     sink: LazySink, tooLong: Bool) async {
+        let started = Date()
+        var fallbackAt: Date?
+        func finish(_ status: LineStatus) {
+            sink.stop()
+            if currentSink === sink { currentSink = nil }
+            let fields: KeyValuePairs<String, String> = ["engine": kind.rawValue, "voice": voice.isEmpty ? "default" : voice,
+                      "chars": "\(text.count)", "result": status.logWord,
+                      "first_audio": sink.firstAudio.map { String(format: "%.2fs", $0.timeIntervalSince(started)) } ?? "-",
+                      "fallback_at": fallbackAt.map { String(format: "%.2fs", $0.timeIntervalSince(started)) } ?? "-",
+                      "total": String(format: "%.2fs", Date().timeIntervalSince(started)),
+                      "too_long": tooLong ? "yes" : "no",
+                      "reason": status.reason?.replacingOccurrences(of: " ", with: "_") ?? "-"]
+            log.write(fields)
+            onStatus?(id, status)
+        }
+
+        if kind == .say {
+            do {
+                try await runSay(text, voice)
+                finish(Task.isCancelled ? .interrupted : .spoken)
+            } catch {
+                finish(Task.isCancelled || error is CancellationError ? .interrupted : .failed("say failed"))
+            }
+            return
+        }
+
+        // Cloud engines: any failure, before or during the audio, switches to macOS say at once.
+        let engine: PCMEngine
+        do {
+            engine = try makeEngine(kind, voice, environment)
+        } catch {
+            fallbackAt = Date()
+            await fallBack(text, sink: sink, because: "\(error)", finish: finish)
+            return
+        }
+        do {
+            try await synthesizeWatched(engine, text, sink: sink)
+            if let failure = sink.failure { throw failure }
+            await sink.finish()
+            finish(Task.isCancelled ? .interrupted : .spoken)
+        } catch {
+            if Task.isCancelled {
+                finish(.interrupted) // a new message, Stop or Mute: never a fallback
+                return
+            }
+            let reason = (error as? SpeechError)?.description ?? "unexpected error"
+            fallbackAt = Date()
+            await fallBack(text, sink: sink, because: reason, finish: finish)
+        }
+    }
+
+    /// Runs the engine, cancelling it if no new audio arrives for `audioTimeout` seconds (counted
+    /// from the send, then from the latest chunk). A stall is reported as `SpeechError.stalled`.
+    private func synthesizeWatched(_ engine: PCMEngine, _ text: String, sink: LazySink) async throws {
+        let limit = audioTimeout
+        let started = Date()
+        let stalled = StallFlag()
+        let work = Task { try await engine.synthesize(text) { sink.enqueue($0) } }
+        let watchdog = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                if Date().timeIntervalSince(sink.lastAudio ?? started) > limit {
+                    stalled.set()
+                    work.cancel()
+                    return
+                }
+            }
+        }
+        defer { watchdog.cancel() }
+        func stallError() -> SpeechError {
+            .stalled(String(format: sink.started ? "no audio for %g s" : "no audio after %g s", limit))
+        }
+        do {
+            try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+        } catch {
+            if stalled.isSet && !Task.isCancelled { throw stallError() }
+            throw error
+        }
+        if stalled.isSet { throw stallError() }
+    }
+
+    /// Stops any cloud audio and speaks the whole message with the system voice.
+    private func fallBack(_ text: String, sink: LazySink, because reason: String,
+                          finish: (LineStatus) -> Void) async {
+        sink.stop()
+        do {
+            try await runSay(text, "")
+            finish(Task.isCancelled ? .interrupted : .fellBack(reason))
+        } catch {
+            finish(Task.isCancelled ? .interrupted : .failed(reason))
+        }
+    }
+}
+
+private final class StallFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    func set() { lock.withLock { value = true } }
+    var isSet: Bool { lock.withLock { value } }
+}
+
+/// Creates the audio player only when the first chunk arrives, so failures before any audio never
+/// open the audio device. Thread-safe: chunks arrive off the main thread.
+final class LazySink: @unchecked Sendable {
+    private let make: @Sendable () throws -> AudioSink
+    private let lock = NSLock()
+    private var sink: AudioSink?
+    private var stopped = false
+    private var _firstAudio: Date?
+    private var _lastAudio: Date?
+    private(set) var failure: SpeechError?
+
+    var firstAudio: Date? { lock.withLock { _firstAudio } }
+    var lastAudio: Date? { lock.withLock { _lastAudio } }
+
+    init(make: @escaping @Sendable () throws -> AudioSink) { self.make = make }
+
+    var started: Bool { lock.withLock { _firstAudio != nil } }
+
+    func enqueue(_ chunk: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopped, failure == nil else { return }
+        do {
+            if sink == nil {
+                sink = try make()
+                _firstAudio = Date()
+            }
+            try sink?.enqueue(chunk)
+            _lastAudio = Date()
+        } catch {
+            failure = error as? SpeechError ?? .playback("audio")
+        }
+    }
+
+    func finish() async {
+        let sink = lock.withLock { self.sink }
+        await sink?.finish()
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        let sink = self.sink
+        lock.unlock()
+        sink?.stop()
+    }
+}
+
+enum SayRunner {
+    /// Speaks with macOS `/usr/bin/say`; cancelling the task stops it.
+    static func speak(_ text: String, voice: String) async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        process.arguments = (voice.isEmpty ? [] : ["-v", voice]) + ["--", text]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try await withTaskCancellationHandler {
+            let status: Int32 = try await withCheckedThrowingContinuation { continuation in
+                process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+                do { try process.run() } catch {
+                    process.terminationHandler = nil
+                    continuation.resume(throwing: SpeechError.playback("say"))
+                }
+            }
+            if Task.isCancelled { throw CancellationError() }
+            if status != 0 { throw SpeechError.playback("say exit \(status)") }
+        } onCancel: {
+            if process.isRunning { process.terminate() }
+        }
+    }
+}
+
+/// A voice `/usr/bin/say` can use.
+struct SayVoice: Identifiable, Hashable, Sendable {
+    let name: String
+    let locale: String
+    var id: String { name }
+}
+
+/// Installed say voices, grouped by locale for the window's menu.
+struct SayVoiceSection: Identifiable, Sendable {
+    let locale: String
+    let title: String
+    let voices: [SayVoice]
+    var id: String { locale }
+}
+
+extension SayRunner {
+    /// Lines look like `Albert              en_US    # Hello! My name is Albert.` The name may
+    /// contain spaces and parentheses, so: text before "#", last word = locale, rest = name.
+    static func parseVoices(_ output: String) -> [SayVoice] {
+        output.split(separator: "\n").compactMap { line in
+            guard let hash = line.firstIndex(of: "#") else { return nil }
+            let left = line[..<hash].trimmingCharacters(in: .whitespaces)
+            guard let split = left.lastIndex(where: { $0 == " " || $0 == "\t" }) else { return nil }
+            let name = left[..<split].trimmingCharacters(in: .whitespaces)
+            let locale = left[left.index(after: split)...].trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty, !locale.isEmpty else { return nil }
+            return SayVoice(name: name, locale: locale)
+        }
+    }
+
+    /// Groups voices by locale. Sections for `preferredLanguages` (e.g. ["zh-Hans-CN", "en-CN"])
+    /// come first in that order; the rest are sorted by their display title.
+    static func sections(_ voices: [SayVoice], preferredLanguages: [String],
+                         displayLocale: Locale = .current) -> [SayVoiceSection] {
+        let grouped = Dictionary(grouping: voices, by: \.locale)
+        let preferred = preferredLanguages.map { $0.split(separator: "-").first.map(String.init) ?? $0 }
+        func rank(_ locale: String) -> Int {
+            let language = String(locale.prefix { $0 != "_" })
+            return preferred.firstIndex(of: language) ?? preferred.count
+        }
+        return grouped.map { locale, voices in
+            SayVoiceSection(locale: locale,
+                            title: displayLocale.localizedString(forIdentifier: locale) ?? locale,
+                            voices: voices.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
+        }
+        .sorted { a, b in
+            let (ra, rb) = (rank(a.locale), rank(b.locale))
+            return ra != rb ? ra < rb : a.title.localizedStandardCompare(b.title) == .orderedAscending
+        }
+    }
+
+    /// Reads the installed voices from `say -v ?`. Blocking; call off the main thread.
+    static func installedVoices() -> [SayVoice] {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        process.arguments = ["-v", "?"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return [] }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return parseVoices(String(decoding: data, as: UTF8.self))
+    }
+}

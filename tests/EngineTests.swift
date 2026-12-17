@@ -1,0 +1,1038 @@
+// Silent tests for the native engine: text cleaning, Doubao frames, both engines against local mock
+// servers, the speech controller (barge-in, mute, retry, fallback, log), the CLI ↔ app socket, and
+// the built `boom` executable. Nothing reaches a real service or the speakers.
+//
+// Run: tests/run_engine_tests.sh
+
+import Foundation
+import Network
+
+// MARK: - Tiny test runner
+
+nonisolated(unsafe) var failures = 0
+nonisolated(unsafe) var checks = 0
+
+func check(_ condition: @autoclosure () -> Bool, _ message: String, file: String = #fileID, line: Int = #line) {
+    checks += 1
+    if !condition() {
+        failures += 1
+        print("  FAIL \(message) (\(file):\(line))")
+    }
+}
+
+func section(_ name: String) { print("• \(name)") }
+
+// MARK: - Fakes
+
+final class SilentSink: AudioSink, @unchecked Sendable {
+    let lock = NSLock()
+    var bytes = Data()
+    var stopped = false
+    var finishDelay: UInt64 = 0
+    func enqueue(_ pcm: Data) throws { lock.withLock { bytes.append(pcm) } }
+    func finish() async { if finishDelay > 0 { try? await Task.sleep(nanoseconds: finishDelay) } }
+    func stop() { lock.withLock { stopped = true } }
+}
+
+/// Scripted engine: each call pops the next behaviour.
+final class FakeEngine: PCMEngine, @unchecked Sendable {
+    enum Step { case audio(Int), fail(SpeechError), audioThenFail(SpeechError), hang, audioThenHang,
+                drip(chunks: Int, every: UInt64) }
+    let lock = NSLock()
+    var steps: [Step]
+    var texts: [String] = []
+    init(_ steps: [Step]) { self.steps = steps }
+
+    func synthesize(_ text: String, onAudio: @escaping @Sendable (Data) -> Void) async throws {
+        let step: Step = lock.withLock {
+            texts.append(text)
+            return steps.isEmpty ? .audio(10) : steps.removeFirst()
+        }
+        switch step {
+        case .audio(let n): onAudio(Data(repeating: 1, count: n))
+        case .fail(let e): throw e
+        case .audioThenFail(let e): onAudio(Data(repeating: 1, count: 4)); throw e
+        case .hang:
+            while !Task.isCancelled { try? await Task.sleep(nanoseconds: 10_000_000) }
+            throw CancellationError()
+        case .audioThenHang:
+            onAudio(Data(repeating: 1, count: 4))
+            while !Task.isCancelled { try? await Task.sleep(nanoseconds: 10_000_000) }
+            throw CancellationError()
+        case .drip(let chunks, let every):
+            for _ in 0..<chunks {
+                try await Task.sleep(nanoseconds: every)
+                onAudio(Data(repeating: 1, count: 2))
+            }
+        }
+    }
+}
+
+final class Recorder: @unchecked Sendable {
+    let lock = NSLock()
+    var items: [String] = []
+    func add(_ s: String) { lock.withLock { items.append(s) } }
+    var all: [String] { lock.withLock { items } }
+}
+
+// MARK: - Mock WebSocket server (Network framework)
+
+final class MockServer: @unchecked Sendable {
+    let listener: NWListener
+    let queue = DispatchQueue(label: "mock-server")
+    var port: UInt16 { listener.port!.rawValue }
+    let headers = Recorder()
+    let received = Recorder()
+    /// Called with each binary/text message; returns replies (binary Data or text String).
+    var onMessage: (Data, Bool) -> [Any] = { _, _ in [] }
+
+    init() throws {
+        let ws = NWProtocolWebSocket.Options()
+        ws.autoReplyPing = true
+        let headers = self.headers
+        ws.setClientRequestHandler(DispatchQueue(label: "mock-hs")) { _, requestHeaders in
+            for h in requestHeaders { headers.add("\(h.name.lowercased())=\(h.value)") }
+            return NWProtocolWebSocket.Response(status: .accept, subprotocol: nil)
+        }
+        let params = NWParameters.tcp
+        params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
+        listener = try NWListener(using: params, on: .any)
+        listener.newConnectionHandler = { [weak self] conn in self?.serve(conn) }
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.start(queue: queue)
+        _ = ready.wait(timeout: .now() + 5)
+    }
+
+    private func serve(_ conn: NWConnection) {
+        conn.start(queue: queue)
+        receive(conn)
+    }
+
+    private func receive(_ conn: NWConnection) {
+        conn.receiveMessage { [weak self] content, context, _, error in
+            guard let self, error == nil, let content else { return }
+            let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            if meta?.opcode == .close { return }
+            let isText = meta?.opcode == .text
+            if isText { self.received.add(String(decoding: content, as: UTF8.self)) }
+            for reply in self.onMessage(content, isText) {
+                let (data, opcode): (Data, NWProtocolWebSocket.Opcode) =
+                    reply is String ? (Data((reply as! String).utf8), .text) : (reply as! Data, .binary)
+                let m = NWProtocolWebSocket.Metadata(opcode: opcode)
+                conn.send(content: data, contentContext: .init(identifier: "r", metadata: [m]), completion: .idempotent)
+            }
+            self.receive(conn)
+        }
+    }
+
+    func stop() { listener.cancel() }
+}
+
+func serverFrame(_ event: Int32, session: String? = nil, payload: Data = Data("{}".utf8),
+                 type: Volc.MessageType = .fullServerResponse) -> Data {
+    Volc.encode(Volc.Frame(type: type, flags: Volc.flagWithEvent, event: event, sessionID: session,
+                           connectID: [50, 51, 52].contains(event) ? "conn-1" : nil, payload: payload))
+}
+
+// MARK: - Tests
+
+func testTextCleaner() {
+    section("Text cleaner")
+    check(TextCleaner.clean("## Title\n\n**Bold** and _it_ `code`") == "Title Bold and it code", "markdown removed")
+    check(TextCleaner.clean("See [the docs](https://x.io/a) now") == "See the docs now", "link text kept")
+    check(TextCleaner.clean("Go to https://example.com/x?y=1 please") == "Go to link please", "bare URL")
+    check(TextCleaner.clean("Before\n```swift\nlet x = 1\n```\nAfter") == "Before After", "code block dropped")
+    check(TextCleaner.clean("- one\n- two\n1. three") == "one two three", "lists")
+    check(TextCleaner.clean("Done 🚀✅") == "Done", "emoji")
+    check(TextCleaner.clean("| a | b |\n|---|---|\n| 1 | 2 |") == "a b 1 2", "tables")
+    check(TextCleaner.clean("你好，**世界**") == "你好，世界", "Chinese kept")
+    check(TextCleaner.clean("   \n ``` x ``` ") == "", "nothing left")
+
+    section("Text cleaner: emoji")
+    let cases: [(String, String, String)] = [
+        ("Done 🚀✅ great 👍🏽 team 👨‍👩‍👧 flag 🇨🇳", "Done great team flag", "skin tones, families, flags in one piece"),
+        ("Love it ❤️ and 1️⃣ first, ⭐ star, ⏰ alarm", "Love it and first, star, alarm", "text-style emoji, keycaps"),
+        ("Done 🚀, next", "Done, next", "no space left before a comma"),
+        ("还有😀表情。", "还有表情。", "no gap inside Chinese"),
+        ("Plain 1, # and © stay", "Plain 1, # and © stay", "digits, # and © are not emoji"),
+        ("🎉🎉🎉", "", "emoji only"),
+        // code words
+        ("Edit my_file_name.py and run snake_case_function()", "Edit my file name.py and run snake case function",
+         "snake_case read as words"),
+        ("Path: ~/projects/app and ~~strike~~ ~tilde~", "Path: ~/projects/app and strike tilde", "~ kept in paths"),
+        ("__bold__ and _italic_ stay emphasis", "bold and italic stay emphasis", "underscore emphasis removed"),
+        ("C++ and C# and node.js and .NET", "C++ and C# and node.js and .NET", "language names kept"),
+        // HTML and markdown extras
+        ("Use <br> or <details><summary>More</summary></details>", "Use or More", "HTML tags"),
+        ("A List<String> and Vec<u8>", "A List<String> and Vec<u8>", "generic types are not tags"),
+        ("<!-- hidden\nnote --> visible", "visible", "HTML comments"),
+        ("AT&amp;T &lt;tag&gt; &quot;hi&quot; &#39;x&#39; &#x4E2D; &bogus;", "AT&T <tag> \"hi\" 'x' 中 &bogus;", "entities"),
+        ("- [ ] todo item\n- [x] done item", "todo item done item", "task checkboxes"),
+        ("Footnote[^1] here\n[^1]: the note", "Footnote here the note", "footnote marks"),
+        // symbols
+        ("Box ┌──┐ │ok│ └──┘ drawn", "Box ok drawn", "box drawing"),
+        ("Bullets • one · two ◦ three ▪ four", "Bullets one two three four", "bullet dots"),
+        ("Zero\u{200B}width\u{FEFF} soft\u{00AD}hyphen", "Zerowidth softhyphen", "zero-width characters"),
+        ("Wow!!! Really??? Wait.......", "Wow! Really? Wait...", "repeated ! ? and dots"),
+        ("a ---- b ==== c #### d @@@@ e", "a b c d e", "symbol runs"),
+        ("Fancy “quotes” — and … kept, 30°C 50% $5.99", "Fancy “quotes” — and … kept, 30°C 50% $5.99", "ordinary punctuation kept"),
+    ]
+    for (input, expected, name) in cases {
+        let got = TextCleaner.clean(input)
+        check(got == expected, "\(name) (got \(got.debugDescription))")
+    }
+}
+
+func testVolcFrames() {
+    section("Doubao frames")
+    let start = Volc.request(event: Volc.Event.startConnection)
+    check(start == Data([0x11, 0x14, 0x10, 0x00, 0, 0, 0, 1, 0, 0, 0, 2, 0x7B, 0x7D]), "StartConnection bytes")
+
+    let session = Volc.request(event: Volc.Event.startSession, sessionID: "ab", payload: Data("{}".utf8))
+    check(session == Data([0x11, 0x14, 0x10, 0x00, 0, 0, 0, 100, 0, 0, 0, 2, 0x61, 0x62, 0, 0, 0, 2, 0x7B, 0x7D]),
+          "StartSession bytes")
+
+    let audio = serverFrame(Volc.Event.ttsResponse, session: "s1", payload: Data([1, 2, 3]), type: .audioOnlyServer)
+    let decoded = try? Volc.decode(audio)
+    check(decoded?.type == .audioOnlyServer && decoded?.event == 352 && decoded?.sessionID == "s1"
+          && decoded?.payload == Data([1, 2, 3]), "audio frame round trip")
+
+    let started = try? Volc.decode(serverFrame(Volc.Event.connectionStarted))
+    check(started?.connectID == "conn-1" && started?.sessionID == nil, "connection id read, no session id")
+
+    var errorFrame = Data([0x11, 0xF0, 0x10, 0x00, 0, 0, 0x0B, 0xB8])
+    errorFrame.append(contentsOf: [0, 0, 0, 2, 0x7B, 0x7D])
+    let error = try? Volc.decode(errorFrame)
+    check(error?.type == .error && error?.errorCode == 3000, "error frame code")
+
+    check((try? Volc.decode(audio.dropLast(2))) == nil, "truncated frame rejected")
+    check((try? Volc.decode(audio + Data([0]))) == nil, "trailing bytes rejected")
+    check((try? Volc.decode(Data([0x11]))) == nil, "tiny frame rejected")
+}
+
+func testPCMConversion() {
+    section("PCM conversion")
+    let (a, carry) = PCMPlayer.samples(from: Data([0x00, 0x40, 0xFF]), carry: nil)
+    check(a == [0.5] && carry == 0xFF, "odd byte carried")
+    let (b, carry2) = PCMPlayer.samples(from: Data([0x7F]), carry: carry)
+    check(b.count == 1 && abs(b[0] - Float(Int16(0x7FFF)) / 32768) < 1e-6 && carry2 == nil, "carry joined")
+    let (c, _) = PCMPlayer.samples(from: Data([0x00, 0x80]), carry: nil)
+    check(c == [-1.0], "negative full scale")
+}
+
+func testDoubaoEngine() async {
+    section("Doubao engine against a mock server")
+    guard let server = try? MockServer() else { check(false, "mock server starts"); return }
+    defer { server.stop() }
+    let requests = Recorder()
+    server.onMessage = { data, _ in
+        guard let frame = try? Volc.decode(data) else { return [] }
+        requests.add("\(frame.event ?? -1)")
+        switch frame.event {
+        case Volc.Event.startConnection: return [serverFrame(Volc.Event.connectionStarted)]
+        case Volc.Event.startSession:
+            requests.add(String(decoding: frame.payload, as: UTF8.self))
+            return [serverFrame(Volc.Event.sessionStarted, session: frame.sessionID)]
+        case Volc.Event.taskRequest:
+            requests.add(String(decoding: frame.payload, as: UTF8.self))
+            return []
+        case Volc.Event.finishSession:
+            let s = frame.sessionID
+            return [serverFrame(Volc.Event.ttsSentenceStart, session: s),
+                    serverFrame(Volc.Event.ttsResponse, session: s, payload: Data(repeating: 7, count: 3), type: .audioOnlyServer),
+                    serverFrame(Volc.Event.ttsResponse, session: s, payload: Data(repeating: 8, count: 5), type: .audioOnlyServer),
+                    serverFrame(Volc.Event.sessionFinished, session: s)]
+        default: return []
+        }
+    }
+    let url = URL(string: "ws://127.0.0.1:\(server.port)/api/v3/tts/bidirection")!
+    let engine = DoubaoEngine(endpoint: url, apiKey: "API",
+                              resourceID: "seed-tts-2.0", voice: "voice_x")
+    let audio = Recorder()
+    do {
+        try await engine.synthesize("你好 world") { audio.add($0.map { String($0) }.joined(separator: ",")) }
+        check(audio.all == ["7,7,7", "8,8,8,8,8"], "audio chunks delivered in order")
+    } catch { check(false, "synthesize succeeds: \(error)") }
+    let all = requests.all
+    check(all.first == "1" && all.contains("100") && all.contains("200") && all.contains("102"), "event sequence \(all)")
+    check(all.contains { $0.contains("\"format\":\"pcm\"") && $0.contains("\"speaker\":\"voice_x\"") }, "asks for PCM and the voice")
+    check(all.contains { $0.contains("你好 world") }, "text sent in TaskRequest")
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    check(requests.all.contains("2"), "FinishConnection sent")
+    let h = server.headers.all
+    check(h.contains("x-api-key=API") && h.contains("x-api-resource-id=seed-tts-2.0")
+          && !h.contains { $0.hasPrefix("x-api-app-") || $0.hasPrefix("x-api-access-") },
+          "only the API key and resource ID are sent")
+
+    // Server error frame → server error.
+    server.onMessage = { _, _ in
+        var f = Data([0x11, 0xF0, 0x10, 0x00, 0, 0, 0x0B, 0xB8]); f.append(contentsOf: [0, 0, 0, 2, 0x7B, 0x7D]); return [f]
+    }
+    do { try await engine.synthesize("x") { _ in }; check(false, "error frame throws") } catch {
+        check((error as? SpeechError)?.description == "server error code 3000", "error code reported: \(error)")
+    }
+
+    // Session finishes without audio → noAudio.
+    server.onMessage = { data, _ in
+        guard let f = try? Volc.decode(data) else { return [] }
+        switch f.event {
+        case Volc.Event.startConnection: return [serverFrame(Volc.Event.connectionStarted)]
+        case Volc.Event.startSession: return [serverFrame(Volc.Event.sessionStarted, session: f.sessionID)]
+        case Volc.Event.finishSession: return [serverFrame(Volc.Event.sessionFinished, session: f.sessionID)]
+        default: return []
+        }
+    }
+    do { try await engine.synthesize("x") { _ in }; check(false, "no audio throws") } catch {
+        check((error as? SpeechError)?.description == "no audio returned", "no audio reported")
+    }
+
+    // Cancellation while the server stays silent ends promptly with CancellationError.
+    server.onMessage = { _, _ in [] }
+    let task = Task { try await engine.synthesize("x") { _ in } }
+    try? await Task.sleep(nanoseconds: 200_000_000)
+    let began = Date()
+    task.cancel()
+    let result = await task.result
+    if case .failure(let e) = result { check(e is CancellationError, "cancel → CancellationError (\(e))") }
+    else { check(false, "cancel → failure") }
+    check(Date().timeIntervalSince(began) < 1, "cancel is prompt")
+
+    // Nothing listening → transport error without the URL.
+    server.stop()
+    let dead = DoubaoEngine(endpoint: URL(string: "ws://127.0.0.1:1/x")!, apiKey: "k", resourceID: "r", voice: "v")
+    do { try await dead.synthesize("x") { _ in }; check(false, "dead server throws") } catch {
+        let e = error as? SpeechError
+        check(e?.description.hasPrefix("connection failed") == true && !(e?.description.contains("127.0.0.1") ?? true),
+              "transport error, no URL: \(error)")
+    }
+}
+
+func testDeepSeekEngine() async {
+    section("DeepSeek engine against a mock server")
+    guard let server = try? MockServer() else { check(false, "mock server starts"); return }
+    defer { server.stop() }
+    server.onMessage = { data, isText in
+        guard isText, String(decoding: data, as: UTF8.self).contains("finish_text") else { return [] }
+        return [Data([1, 2, 3, 4]), Data([5, 6]), #"{"event":"finish","code":"success"}"#]
+    }
+    let base = URL(string: "ws://127.0.0.1:\(server.port)/v1/tools/tts")!
+    let engine = DeepSeekEngine(endpoint: base, apiKey: "SECRET", voice: "tide")
+    let audio = Recorder()
+    let long = String(repeating: "a", count: 170)
+    do {
+        try await engine.synthesize(long) { audio.add("\($0.count)") }
+        check(audio.all == ["4", "2"], "PCM delivered")
+    } catch { check(false, "synthesize succeeds: \(error)") }
+    let texts = server.received.all
+    check(texts.count == 4 && texts.last == #"{"event":"finish_text"}"#, "3 text chunks + finish_text (\(texts.count))")
+    check(server.headers.all.contains("authorization=Bearer SECRET"), "bearer header")
+    let url = engine.makeRequest().url!.absoluteString
+    check(url.contains("voice_id=tide") && url.contains("format=pcm") && !url.contains("SECRET"), "query has voice, not key")
+
+    server.onMessage = { data, isText in
+        isText && String(decoding: data, as: UTF8.self).contains("finish_text")
+            ? [#"{"event":"finish","code":"content_filter","message":"secret text"}"#] : []
+    }
+    do { try await engine.synthesize("x") { _ in }; check(false, "error code throws") } catch {
+        let e = error as? SpeechError
+        check(e?.description == "server error content_filter", "finish code reported: \(error)")
+    }
+}
+
+@MainActor
+func makeController(_ engine: FakeEngine, sink: SilentSink = SilentSink(), says: Recorder,
+                    log: SpeechLog) -> (SpeechController, Recorder) {
+    let controller = SpeechController(log: log)
+    let statuses = Recorder()
+    controller.makeSink = { sink }
+    controller.makeEngine = { _, _, _ in engine }
+    controller.runSay = { text, voice in says.add("\(voice)|\(text)") }
+    controller.onStatus = { _, status in statuses.add(status.label) }
+    return (controller, statuses)
+}
+
+@MainActor
+func testController() async {
+    section("Speech controller")
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("boom-tests-\(UUID().uuidString)")
+    let log = SpeechLog(url: dir.appendingPathComponent("speech.log"))
+    let says = Recorder()
+
+    // Plain success.
+    var engine = FakeEngine([.audio(6)])
+    var sink = SilentSink()
+    var (c, statuses) = makeController(engine, sink: sink, says: says, log: log)
+    check(c.speak("**Hello** there", engine: .cloud, voice: "") != .empty, "accepted")
+    await c.waitForCurrent()
+    check(engine.texts == ["Hello there"], "cleaned text sent")
+    check(sink.bytes.count == 6 && sink.stopped, "audio reached the sink, sink closed")
+    check(statuses.all == ["speaking…", "spoken"], "statuses \(statuses.all)")
+    check(c.speak(" ``` ``` ", engine: .cloud, voice: "") == .empty, "empty after cleaning")
+
+    // Barge-in: second message interrupts the first.
+    engine = FakeEngine([.hang, .audio(2)])
+    sink = SilentSink()
+    (c, statuses) = makeController(engine, sink: sink, says: says, log: log)
+    c.speak("first", engine: .cloud, voice: "")
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    c.speak("second", engine: .cloud, voice: "")
+    await c.waitForCurrent()
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    check(statuses.all.contains("interrupted") && statuses.all.last == "spoken", "first interrupted, second spoken \(statuses.all)")
+    check(says.all.isEmpty, "interruption is not a failure (no say)")
+
+    // Error before audio: straight to say, no retry.
+    engine = FakeEngine([.fail(.transport("x")), .audio(4)])
+    (c, statuses) = makeController(engine, says: says, log: log)
+    c.speak("fail fast", engine: .cloud, voice: "v1")
+    await c.waitForCurrent()
+    check(engine.texts.count == 1, "no retry")
+    check(says.all.last == "|fail fast", "fell back to say with the system voice \(says.all)")
+    check(statuses.all.last == "spoken (macOS built-in voice)", "status fellBack")
+
+    engine = FakeEngine([.fail(.server("content_filter"))])
+    (c, statuses) = makeController(engine, says: says, log: log)
+    c.speak("deepseek down", engine: .deepseek, voice: "")
+    await c.waitForCurrent()
+    check(engine.texts.count == 1 && says.all.last == "|deepseek down", "DeepSeek error → say")
+
+    // No audio at all within the limit → say takes over promptly.
+    engine = FakeEngine([.hang])
+    (c, statuses) = makeController(engine, says: says, log: log)
+    c.audioTimeout = 0.3
+    var began = Date()
+    c.speak("silent cloud", engine: .cloud, voice: "")
+    await c.waitForCurrent()
+    check(says.all.last == "|silent cloud" && statuses.all.last == "spoken (macOS built-in voice)", "first-audio timeout → say")
+    check(Date().timeIntervalSince(began) < 1.0, "took over within the limit (\(Date().timeIntervalSince(began)))")
+
+    // Audio stops mid-message → cloud audio cut, whole message spoken by say.
+    engine = FakeEngine([.audioThenHang])
+    sink = SilentSink()
+    (c, statuses) = makeController(engine, sink: sink, says: says, log: log)
+    c.audioTimeout = 0.3
+    c.speak("stalls halfway", engine: .cloud, voice: "")
+    await c.waitForCurrent()
+    check(sink.stopped && says.all.last == "|stalls halfway", "mid-message stall → whole message via say")
+
+    // Steady chunks slower than the limit in total, but never 0.3 s apart → no fallback.
+    engine = FakeEngine([.drip(chunks: 6, every: 150_000_000)])
+    (c, statuses) = makeController(engine, says: says, log: log)
+    c.audioTimeout = 0.3
+    let saysBeforeDrip = says.all.count
+    began = Date()
+    c.speak("slow but steady", engine: .cloud, voice: "")
+    await c.waitForCurrent()
+    check(says.all.count == saysBeforeDrip && statuses.all.last == "spoken"
+          && Date().timeIntervalSince(began) > 0.8, "steady audio is never cut off")
+
+    // Missing credentials: engine can't be built → say.
+    (c, statuses) = makeController(engine, says: says, log: log)
+    c.makeEngine = EngineFactory.make
+    c.environment = [:]
+    c.speak("no keys", engine: .cloud, voice: "")
+    await c.waitForCurrent()
+    check(says.all.last == "|no keys" && statuses.all.last == "spoken (macOS built-in voice)", "missing keys → say")
+
+    // Error after audio started → cloud audio cut, whole message spoken by say.
+    engine = FakeEngine([.audioThenFail(.transport("x"))])
+    sink = SilentSink()
+    (c, statuses) = makeController(engine, sink: sink, says: says, log: log)
+    c.speak("half", engine: .cloud, voice: "")
+    await c.waitForCurrent()
+    check(sink.stopped && says.all.last == "|half" && statuses.all.last == "spoken (macOS built-in voice)",
+          "mid-audio error → whole message via say")
+
+    // Interrupted while a cloud engine is quiet: never a fallback, even past the limit.
+    engine = FakeEngine([.hang, .audio(2)])
+    (c, statuses) = makeController(engine, says: says, log: log)
+    c.audioTimeout = 0.3
+    let saysBeforeStop = says.all.count
+    c.speak("quiet", engine: .cloud, voice: "")
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    c.stop()
+    try? await Task.sleep(nanoseconds: 500_000_000)
+    check(says.all.count == saysBeforeStop && statuses.all.last == "interrupted", "Stop isn't a failure (\(statuses.all))")
+
+    // say engine uses the voice id.
+    (c, statuses) = makeController(engine, says: says, log: log)
+    c.speak("mac voice", engine: .say, voice: "Samantha")
+    await c.waitForCurrent()
+    check(says.all.last == "Samantha|mac voice", "say engine with voice")
+
+    // Too long → notice.
+    engine = FakeEngine([.audio(2)])
+    (c, statuses) = makeController(engine, says: says, log: log)
+    c.speak(String(repeating: "word ", count: 300), engine: .cloud, voice: "")
+    await c.waitForCurrent()
+    check(engine.texts == [SpeechController.tooLongNotice], "long text replaced by notice")
+
+    // Mute: refuses, stops current, persists.
+    engine = FakeEngine([.hang])
+    sink = SilentSink()
+    (c, statuses) = makeController(engine, sink: sink, says: says, log: log)
+    c.speak("playing", engine: .cloud, voice: "")
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    c.setMuted(true)
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    check(statuses.all.last == "interrupted", "mute stops current line")
+    check(c.speak("hello", engine: .cloud, voice: "") == .muted, "muted refuses")
+    check(c.muted, "mute state kept")
+    c.setMuted(false)
+
+    // Log: timings only, never the text, private file.
+    log.flush()
+    let text = (try? String(contentsOf: log.url, encoding: .utf8)) ?? ""
+    check(text.contains("engine=cloud") && text.contains("first_audio=") && text.contains("result=spoken"), "log has fields")
+    check(text.contains("result=spoken_(macOS_say)") && text.range(of: #"fallback_at=0\.\d\ds"#, options: .regularExpression) != nil,
+          "log records when say took over")
+    check(!text.contains("Hello") && !text.contains("retry me") && !text.contains("mac voice") && !text.contains("playing"),
+          "log has no spoken text")
+    let perms = (try? FileManager.default.attributesOfItem(atPath: log.url.path)[.posixPermissions] as? Int) ?? 0
+    check(perms == 0o600, "log is 0600 (\(String(perms, radix: 8)))")
+    try? FileManager.default.removeItem(at: dir)
+}
+
+func testCLIParsing() {
+    section("CLI options")
+    let p = { (args: [String], env: [String: String]) in try? BoomCLI.parse(args, environment: env) }
+    check(p(["hello", "world"], [:])?.words == ["hello", "world"], "words")
+    check(p(["--tts", "say", "--tone", "Alex", "hi"], [:]).map { $0.engine == "say" && $0.voice == "Alex" } == true, "engine + voice")
+    check(p(["--voice", "v"], [:])?.voice == "v", "--voice alias")
+    check(p(["--update"], [:])?.update == true, "--update")
+    check(p(["update"], [:]).map { !$0.update && $0.words == ["update"] } == true, "boom update (no dashes) is still text to speak")
+    check(p(["--update", "now"], [:]) == nil && p(["--update", "--mute"], [:]) == nil && p(["--update", "--dry-run"], [:]) == nil,
+          "--update takes no text and no other command")
+    check(p([], ["BOOM_TTS": "deepseek", "BOOM_TONE": "tide"]).map { $0.engine == "deepseek" && $0.voice == "tide" } == true, "env defaults")
+    check(p(["--tts", "cloud"], ["BOOM_TTS": "say"])?.engine == "cloud", "flag beats env")
+    check(p(["--mute"], [:])?.command == .mute, "--mute")
+    check(p(["--", "--mute"], [:])?.words == ["--mute"], "-- ends options")
+    check(p(["--tts", "bogus"], [:]) == nil, "bad engine")
+    check(p(["--tts", "local"], [:]) == nil, "local engine is gone")
+    check(p(["--tts"], [:]) == nil, "missing value")
+    check(p(["--mute", "text"], [:]) == nil, "mute takes no text")
+    check(p(["--mute", "--stop"], [:]) == nil, "one command only")
+    check(p(["--wat"], [:]) == nil, "unknown option")
+}
+
+func runProcess(_ path: String, _ args: [String], env: [String: String], stdin: String? = nil) async -> (Int32, String, String) {
+    await Task.detached {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        p.environment = env
+        let out = Pipe(), err = Pipe(), input = Pipe()
+        p.standardOutput = out
+        p.standardError = err
+        p.standardInput = input
+        try? p.run()
+        if let stdin { input.fileHandleForWriting.write(Data(stdin.utf8)) }
+        try? input.fileHandleForWriting.close()
+        let o = out.fileHandleForReading.readDataToEndOfFile()
+        let e = err.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(decoding: o, as: UTF8.self), String(decoding: e, as: UTF8.self))
+    }.value
+}
+
+@MainActor
+func testSocketAndBinary(binary: String) async {
+    section("CLI ↔ app socket")
+    let dir = URL(fileURLWithPath: "/tmp/boomt-\(getpid())") // short: socket paths max 104 bytes
+    try? FileManager.default.removeItem(at: dir)
+    let path = dir.appendingPathComponent("boom.sock").path
+    let got = Recorder()
+    var muted = false
+    let server = BoomServer(path: path) { request in
+        got.add("\(request.cmd.rawValue)|\(request.text ?? "")|\(request.engine ?? "-")|\(request.voice ?? "-")")
+        switch request.cmd {
+        case .speak:
+            if request.text == "needs a voice" { return BoomReply(ok: true, result: "no-voice") }
+            return BoomReply(ok: true, result: muted ? "muted" : "accepted")
+        case .mute: muted = true; return BoomReply(ok: true, muted: true)
+        case .unmute: muted = false; return BoomReply(ok: true, muted: false)
+        case .stop: return BoomReply(ok: true)
+        case .status: return BoomReply(ok: true, muted: muted, engine: "cloud", voice: "",
+                                       keys: ["cloud": "saved", "deepseek": "shell"], compact: true,
+                                       savedVoices: ["deepseek": ["tide", "my_voice"]])
+        }
+    }
+    // A stale socket file from a crash must not block start-up.
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: path, contents: Data("stale".utf8))
+    do { try server.start() } catch { check(false, "server starts: \(error)"); return }
+    defer { server.stop() }
+
+    let dirPerms = (try? FileManager.default.attributesOfItem(atPath: dir.path)[.posixPermissions] as? Int) ?? 0
+    let sockPerms = (try? FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int) ?? 0
+    check(dirPerms == 0o700 && sockPerms == 0o600, "folder 0700, socket 0600 (\(String(dirPerms, radix: 8)), \(String(sockPerms, radix: 8)))")
+    do { try BoomServer(path: path) { _ in BoomReply(ok: true) }.start(); check(false, "second server refused") } catch {
+        check("\(error)" == "another Sonic Boom is already listening", "second server refused")
+    }
+
+    check(BoomSocket.path(environment: ["SONIC_BOOM_HOME": dir.path]) == path, "SONIC_BOOM_HOME sets the socket path")
+    let env = ["SONIC_BOOM_HOME": dir.path, "PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory()]
+    let boomDir = FileManager.default.temporaryDirectory.appendingPathComponent("boombin-\(getpid())")
+    try? FileManager.default.createDirectory(at: boomDir, withIntermediateDirectories: true)
+    let boom = boomDir.appendingPathComponent("boom").path
+    try? FileManager.default.removeItem(atPath: boom)
+    try? FileManager.default.createSymbolicLink(atPath: boom, withDestinationPath: binary)
+
+    var r = await runProcess(boom, ["--tts", "say", "--tone", "Alex", "Hello", "**there**"], env: env)
+    check(r.0 == 0, "boom args exit 0 (\(r.0), \(r.2))")
+    check(got.all.last == "speak|Hello **there**|say|Alex", "app got raw text + options: \(got.all.last ?? "")")
+
+    r = await runProcess(boom, [], env: env, stdin: "line one\nline two\n")
+    check(r.0 == 0 && got.all.last == "speak|line one\nline two\n|-|-", "stdin is one message, app settings used")
+
+    r = await runProcess(boom, ["needs a voice"], env: env)
+    check(r.0 == 1 && r.2.contains("No voice ID set in Sonic Boom"), "no voice ID → exit 1 with a clear message")
+
+    r = await runProcess(boom, ["--mute"], env: env)
+    check(r.0 == 0 && got.all.last?.hasPrefix("mute") == true, "--mute")
+    r = await runProcess(boom, ["muted?"], env: env)
+    check(r.0 == 3 && r.2.contains("muted"), "muted → exit 3")
+    r = await runProcess(boom, ["--status"], env: env)
+    check(r.0 == 0 && r.1.contains("muted:  yes") && r.1.contains("engine: cloud"), "--status output")
+    check(r.1.contains("cloud key: saved in Settings") && r.1.contains("deepseek key: from ~/.zshrc"),
+          "--status shows where each key comes from")
+    check(r.1.contains("compact: yes (pinned on top)"), "--status shows compact mode")
+    check(r.1.contains("deepseek voices: tide, my_voice") && r.1.contains("cloud voices: (none saved)"),
+          "--status lists saved voices")
+    r = await runProcess(boom, ["--unmute"], env: env)
+    check(r.0 == 0 && !muted, "--unmute")
+    r = await runProcess(boom, ["--stop"], env: env)
+    check(r.0 == 0 && got.all.last?.hasPrefix("stop") == true, "--stop")
+    r = await runProcess(boom, ["--dry-run", "## hi"], env: env)
+    check(r.0 == 0 && r.1.contains("text:   hi") && got.all.last?.hasPrefix("stop") == true, "--dry-run sends nothing")
+    r = await runProcess(boom, ["--bogus"], env: env)
+    check(r.0 == 2, "usage error → exit 2")
+    r = await runProcess(binary, ["--cli", "--help"], env: env)
+    check(r.0 == 0 && r.1.contains("Usage: boom"), "--cli flag works without the symlink")
+
+    // The version comes from the app's own Info.plist, the one source of truth.
+    let plist = URL(fileURLWithPath: binary).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Info.plist")
+    let info = (try? PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil)) as? [String: Any]
+    let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+    r = await runProcess(boom, ["--version"], env: env)
+    check(r.0 == 0 && r.1 == "Sonic Boom \(version)\n", "--version prints the Info.plist version (\(version))")
+    check(info?["CFBundleIdentifier"] as? String == "io.github.frank1ebaby.sonic-boom", "bundle ID is the frozen public one")
+    r = await runProcess(boom, ["--help"], env: env)
+    check(r.1.contains("--version"), "--help lists --version")
+    r = await runProcess(boom, ["--status"], env: env)
+    check(r.1.hasPrefix("version: \(version)\n"), "--status starts with the version")
+
+    // Garbage request gets an error reply.
+    if let fd = BoomSocket.connect(path) {
+        BoomSocket.setTimeout(fd, seconds: 5)
+        _ = BoomSocket.writeAll(fd, Data("not json\n".utf8))
+        let line = BoomSocket.readLine(fd) ?? Data()
+        close(fd)
+        check(String(decoding: line, as: UTF8.self).contains("bad request"), "garbage → bad request")
+    } else { check(false, "connect for garbage test") }
+
+    server.stop()
+    r = await runProcess(boom, ["nobody home"], env: env)
+    check(r.0 == 1 && r.2.contains("couldn't reach Sonic Boom"), "app not running → exit 1, no launch in test mode")
+    try? FileManager.default.removeItem(at: dir)
+    try? FileManager.default.removeItem(at: boomDir)
+}
+
+func testEngineFactory() {
+    section("Engine factory")
+    let keys = ["DOUBAO_API_KEY": "a", "DEEPSEEK_API_KEY": "d"]
+    let old = ["DOUBAO_APP_KEY": "a", "DOUBAO_ACCESS_KEY": "b"]
+    check((try? EngineFactory.make(.cloud, voice: "v", environment: old)) == nil, "the old app/access pair is no longer read")
+    let made = try? EngineFactory.make(.cloud, voice: "v", environment: ["DOUBAO_API_KEY": "k"]) as? DoubaoEngine
+    check(made?.apiKey == "k" && made?.makeRequest().value(forHTTPHeaderField: "X-Api-Key") == "k"
+          && made?.makeRequest().value(forHTTPHeaderField: "X-Api-App-Key") == nil,
+          "cloud with an API key sends only X-Api-Key")
+    do { _ = try EngineFactory.make(.cloud, voice: "v", environment: [:]); check(false, "no keys throws") } catch {
+        check("\(error)".hasPrefix("missing"), "missing keys named")
+    }
+    check(EngineKind(rawValue: "local") == nil && EngineKind.allCases == [.cloud, .deepseek, .say], "no local engine")
+    check((try? EngineFactory.make(.deepseek, voice: "stella", environment: keys)) is DeepSeekEngine, "deepseek")
+    check((try? EngineFactory.make(.deepseek, voice: "nope", environment: keys)) == nil, "deepseek voice checked")
+    let cloud = try? EngineFactory.make(.cloud, voice: "v", environment: keys) as? DoubaoEngine
+    let req = cloud?.makeRequest()
+    check(req?.url?.absoluteString == EngineFactory.cloudURL && req?.value(forHTTPHeaderField: "X-Api-Key") == "a",
+          "cloud request URL + headers")
+}
+
+func testSayVoices() {
+    section("macOS say voices")
+    let sample = """
+    Albert              en_US    # Hello! My name is Albert.
+    Alice               it_IT    # Ciao! Mi chiamo Alice.
+    Eddy (英语（英国）)       en_GB    # Hello! My name is Eddy.
+    Eddy (中文（中国大陆）)     zh_CN    # 你好！我叫Eddy。
+    Tingting            zh_CN    # 你好！我叫婷婷。
+    Bad Daddy	en_US # odd spacing
+    no hash here        en_US
+    """
+    let voices = SayRunner.parseVoices(sample)
+    check(voices.map(\.name) == ["Albert", "Alice", "Eddy (英语（英国）)", "Eddy (中文（中国大陆）)", "Tingting", "Bad Daddy"],
+          "names parsed (\(voices.map(\.name)))")
+    check(voices.map(\.locale) == ["en_US", "it_IT", "en_GB", "zh_CN", "zh_CN", "en_US"], "locales parsed")
+
+    let sections = SayRunner.sections(voices, preferredLanguages: ["zh-Hans-CN", "en-CN"],
+                                      displayLocale: Locale(identifier: "en_US"))
+    check(sections.map(\.locale) == ["zh_CN", "en_GB", "en_US", "it_IT"], "preferred languages first (\(sections.map(\.locale)))")
+    check(sections.first?.voices.map(\.name) == ["Eddy (中文（中国大陆）)", "Tingting"], "voices sorted in a section")
+    check(sections.first?.title == "Chinese (China mainland)" || sections.first?.title == "Chinese (China)",
+          "section title in the display language (\(sections.first?.title ?? ""))")
+
+    let installed = SayRunner.installedVoices()
+    check(installed.count > 10 && installed.contains { $0.locale.hasPrefix("en") }, "real say -v ? parsed (\(installed.count))")
+}
+
+func testCredentials() {
+    section("Credentials")
+    let app = [Credentials.doubaoAPIKey: "api-1", Credentials.doubaoResourceID: "res-1"]
+    check(Credentials.isComplete(.cloud, in: [Credentials.doubaoAPIKey: "api-2"]), "Doubao: API key")
+    check(!Credentials.isComplete(.cloud, in: ["DOUBAO_APP_KEY": "a", "DOUBAO_ACCESS_KEY": "b"]),
+          "Doubao: the old app/access pair is not enough")
+    check(Credentials.retiredNames(.cloud) == ["DOUBAO_APP_KEY", "DOUBAO_ACCESS_KEY"]
+          && Credentials.retiredNames(.deepseek).isEmpty, "retired names are only Doubao's old pair")
+    check(!Credentials.isComplete(.cloud, in: [Credentials.doubaoAPIKey: "  "]), "blank keys don't count")
+    check(!Credentials.isComplete(.deepseek, in: [:]) && Credentials.isComplete(.deepseek, in: [Credentials.deepSeekAPIKey: "d"]),
+          "DeepSeek: API key")
+
+    // Saved Doubao keys replace every Doubao variable from the shell, never a mix.
+    let shell = [Credentials.doubaoAPIKey: "shell-api", Credentials.doubaoResourceID: "shell-res",
+                 Credentials.deepSeekAPIKey: "shell-ds", "PATH": "/bin"]
+    let merged = Credentials.merge(saved: app, shell: shell)
+    check(merged[Credentials.doubaoAPIKey] == "api-1" && merged[Credentials.doubaoResourceID] == "res-1",
+          "saved Doubao set wins over the shell's")
+    let noResource = Credentials.merge(saved: [Credentials.doubaoAPIKey: "api-1"], shell: shell)
+    check(noResource[Credentials.doubaoResourceID] == nil, "a saved set leaves no shell leftovers")
+    check(merged[Credentials.deepSeekAPIKey] == "shell-ds" && merged["PATH"] == "/bin", "other variables kept")
+    let partial = Credentials.merge(saved: [Credentials.doubaoResourceID: "only"], shell: shell)
+    check(partial[Credentials.doubaoAPIKey] == "shell-api" && partial[Credentials.doubaoResourceID] == "shell-res",
+          "an incomplete saved set is ignored")
+    check(Credentials.source(.cloud, saved: app, shell: shell) == .saved
+          && Credentials.source(.deepseek, saved: app, shell: shell) == .shell
+          && Credentials.source(.deepseek, saved: [:], shell: [:]) == .none, "sources")
+    check(Credentials.masked("sk-abcdef1234") == "••••1234", "masked key shows the last 4")
+    if let engine = try? EngineFactory.make(.cloud, voice: "v", environment: merged) as? DoubaoEngine {
+        check(engine.apiKey == "api-1" && engine.resourceID == "res-1", "the engine uses the saved API key and resource")
+    }
+
+    // A real Keychain round trip under a throwaway item.
+    let store = KeychainStore(service: "Sonic Boom test \(UUID().uuidString)")
+    do {
+        let empty = try store.load()
+        check(empty.isEmpty, "Keychain: nothing saved yet")
+        try store.save(app)
+        let first = try store.load()
+        check(first == app, "Keychain: saved and read back")
+        let api = [Credentials.doubaoAPIKey: "api-2"]
+        try store.save(api)
+        let second = try store.load()
+        check(second == api, "Keychain: replaced")
+        try store.save([:])
+        let removed = try store.load()
+        check(removed.isEmpty, "Keychain: removed")
+    } catch {
+        check(false, "Keychain round trip (\(error))")
+        try? store.save([:])
+    }
+    check(KeychainStore(home: SonicBoomHome(environment: [:])).service == "Sonic Boom", "real home uses \"Sonic Boom\"")
+    check(KeychainStore(home: SonicBoomHome(root: URL(fileURLWithPath: "/tmp/x"))).service == "Sonic Boom (/tmp/x)",
+          "test homes get their own item")
+}
+
+func tempFolder(_ name: String) -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(name)-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+func perms(_ url: URL) -> Int {
+    (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int) ?? -1
+}
+
+func testHomeAndSettings() {
+    section("Home folder and settings.json")
+    let defaultHome = SonicBoomHome(environment: [:])
+    check(defaultHome.root.path == NSHomeDirectory() + "/.sonic-boom", "default is ~/.sonic-boom")
+    check(defaultHome.socketPath.hasSuffix("/.sonic-boom/boom.sock")
+          && defaultHome.speechLogURL.path.hasSuffix("/.sonic-boom/logs/speech.log")
+          && defaultHome.settingsURL.path.hasSuffix("/.sonic-boom/settings.json"), "layout")
+    check(SonicBoomHome(environment: ["SONIC_BOOM_HOME": "/x/y"]).root.path == "/x/y", "SONIC_BOOM_HOME override")
+    check(SpeechLog().url == defaultHome.speechLogURL, "log defaults into the home folder")
+
+    let root = tempFolder("boom-home")
+    let home = SonicBoomHome(root: root.appendingPathComponent("h"))
+    let store = SettingsStore(url: home.settingsURL)
+    check(store.settings == Settings(), "defaults when no file")
+    check(!FileManager.default.fileExists(atPath: home.settingsURL.path), "nothing written until a change")
+    store.update { $0.engine = "say"; $0.voices["say"] = "Alex"; $0.muted = true; $0.windowFrame = "1 2 3 4" }
+    let reloaded = SettingsStore(url: home.settingsURL).settings
+    check(reloaded.engine == "say" && reloaded.voices == ["say": "Alex"] && reloaded.muted && reloaded.windowFrame == "1 2 3 4",
+          "round trip")
+    check(perms(home.settingsURL) == 0o600 && perms(home.root) == 0o700, "settings 0600, folder 0700")
+    check(!reloaded.compact && reloaded.compactFrame == nil, "compact is off by default")
+    store.update { $0.compact = true; $0.compactFrame = "5 6 380 160" }
+    let compact = SettingsStore(url: home.settingsURL).settings
+    check(compact.compact && compact.compactFrame == "5 6 380 160" && compact.windowFrame == "1 2 3 4",
+          "compact and its own frame saved")
+    let legacy = try? JSONDecoder().decode(Settings.self, from: Data(#"{"keepOnTop": true}"#.utf8))
+    check(legacy?.compact == true, "0.3.4's keepOnTop becomes compact")
+    let saved = String(decoding: (try? JSONEncoder().encode(compact)) ?? Data(), as: UTF8.self)
+    check(!saved.contains("keepOnTop"), "keepOnTop is no longer written")
+
+    section("saved voices")
+    check(compact.savedVoices.isEmpty, "no saved voices in an older file")
+    store.update { $0.savedVoices["deepseek"] = ["tide", "my_voice"] }
+    check(SettingsStore(url: home.settingsURL).settings.savedVoices == ["deepseek": ["tide", "my_voice"]],
+          "saved voices round-trip in order")
+    func add(_ id: String, _ engine: EngineKind, _ list: [String]) -> Result<[String], SavedVoices.AddError> {
+        SavedVoices.adding(id, for: engine, to: list)
+    }
+    check(add("  my_voice \n", .deepseek, ["a"]) == .success(["a", "my_voice"]), "add trims and appends")
+    check(add("   ", .deepseek, []) == .failure(.empty), "add refuses empty")
+    check(add("two words", .deepseek, []) == .failure(.hasSpaces), "add refuses spaces")
+    check(add("stella", .deepseek, []) == .failure(.builtIn) && add("tide", .deepseek, []) == .failure(.builtIn),
+          "add refuses DeepSeek's built-in voices")
+    check(add("zh_female_vv_uranus_bigtts", .cloud, []) == .failure(.builtIn), "add refuses Doubao's built-in voice")
+    check(add("my_voice", .deepseek, ["my_voice"]) == .failure(.duplicate), "add refuses duplicates")
+    check(EngineKind.deepseek.builtInVoices == ["stella", "tide"]
+          && EngineKind.cloud.builtInVoices == [EngineKind.cloud.defaultVoice]
+          && Credentials.cloudEngines.allSatisfy { $0.builtInVoices.first == $0.defaultVoice },
+          "built-in voices start with the default")
+    check(add("new", .cloud, (0..<SavedVoices.limit).map { "v\($0)" }) == .failure(.full), "add stops at the limit")
+    check(add("Alex", .say, []) == .failure(.notSupported), "add refuses the built-in voice")
+    check(SavedVoices.stored("stella", for: .deepseek) == nil && SavedVoices.stored(" ", for: .cloud) == nil
+          && SavedVoices.stored("tide", for: .deepseek) == "tide" && SavedVoices.stored("Alex", for: .say) == "Alex",
+          "only non-default voices are stored")
+    check(SavedVoices.cleanedInUse(["cloud": EngineKind.cloud.defaultVoice, "deepseek": "tide", "local": "x"])
+          == ["deepseek": "tide"], "stored defaults and unknown engines are dropped")
+    check(SavedVoices.cleaned(["deepseek": ["tide", "a", "a", "stella"], "say": ["Alex"], "cloud": []])
+          == ["deepseek": ["a"]], "cleaning drops built-ins, repeats, other engines and empty lists")
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: home.root.path)) ?? []
+    check(names == ["settings.json"], "no temp file left behind (\(names))")
+
+    try? Data(#"{"engine":"deepseek"}"#.utf8).write(to: home.settingsURL)
+    let partial = SettingsStore(url: home.settingsURL)
+    check(partial.settings.engine == "deepseek" && !partial.settings.muted && partial.settings.voices.isEmpty,
+          "missing keys use defaults")
+
+    try? Data("{not json".utf8).write(to: home.settingsURL)
+    let bad = SettingsStore(url: home.settingsURL)
+    check(bad.recoveredFromBadFile && bad.settings == Settings(), "bad file → defaults")
+    check(FileManager.default.fileExists(atPath: home.settingsURL.path + ".bad"), "bad file kept as settings.json.bad")
+    try? FileManager.default.removeItem(at: root)
+}
+
+func testLogRotation() {
+    section("Log rotation")
+    let root = tempFolder("boom-log")
+    let log = SpeechLog(url: root.appendingPathComponent("logs/speech.log"), maxBytes: 200)
+    for i in 0..<12 { log.write(["n": "\(i)", "pad": String(repeating: "x", count: 30)]) }
+    log.flush()
+    let current = (try? String(contentsOf: log.url, encoding: .utf8)) ?? ""
+    let old = (try? String(contentsOf: log.url.appendingPathExtension("1"), encoding: .utf8)) ?? ""
+    let size = (try? FileManager.default.attributesOfItem(atPath: log.url.path)[.size] as? Int) ?? 0
+    check(size < 200 + 80 && !old.isEmpty, "rotated at the limit (\(size) bytes)")
+    check(current.contains("n=11") && !current.contains("n=0 "), "newest lines in speech.log")
+    check(perms(log.url.deletingLastPathComponent()) == 0o700 && perms(log.url) == 0o600, "logs 0700, log 0600")
+    let files = (try? FileManager.default.contentsOfDirectory(atPath: log.url.deletingLastPathComponent().path)) ?? []
+    check(Set(files) == ["speech.log", "speech.log.1"], "one old file kept (\(files))")
+    try? FileManager.default.removeItem(at: root)
+}
+
+func testUpdates() async {
+    section("Updates (0.5.1)")
+    typealias V = Updates.Version
+    check(V("v0.5.2")?.description == "0.5.2" && V("0.5.2")?.description == "0.5.2", "versions: v prefix")
+    check(V("v0.6.0-beta") == nil && V("latest") == nil && V("") == nil && V("1..2") == nil && V("1.2.3.4.5") == nil,
+          "versions: only plain numbers")
+    check(V("0.10.0")! > V("0.9.9")! && V("1.0")! == V("1.0.0")! && V("0.5.1")! < V("0.5.2")!, "versions: compared as numbers")
+    check(Updates.isNewer("0.5.2", than: "0.5.1") && !Updates.isNewer("0.5.1", than: "0.5.1")
+          && !Updates.isNewer("0.5.0", than: "0.5.1") && !Updates.isNewer(nil, than: "0.5.1")
+          && !Updates.isNewer("0.6.0-beta", than: "0.5.1"), "isNewer")
+
+    // The releases API's answer.
+    check(Updates.latestTag(from: Data(#"{"tag_name":"v0.5.2","name":"x"}"#.utf8)) == "v0.5.2", "tag from JSON")
+    check(Updates.latestTag(from: Data(#"{"tag_name":"nightly"}"#.utf8)) == nil
+          && Updates.latestTag(from: Data("not json".utf8)) == nil, "bad JSON or tag → nil")
+    check(Updates.tag(status: 404, data: nil) == .failure(.noRelease) && Updates.tag(status: 500, data: nil) == .failure(.http(500))
+          && Updates.tag(status: 200, data: Data(#"{"tag_name":"v1.0.0"}"#.utf8)) == .success("v1.0.0"), "HTTP status handling")
+
+    // Where to look: overrides only in test mode.
+    let overrides = ["SONIC_BOOM_RELEASES_URL": "file:///tmp/x.json", "SONIC_BOOM_REPO_URL": "file:///tmp/r.git"]
+    check(Updates.releasesURL(environment: overrides).absoluteString == Updates.latestRelease
+          && Updates.repositoryURL(environment: overrides) == Updates.repository, "overrides ignored without the test switch")
+    var testing = overrides
+    testing[Updates.testVariable] = "1"
+    check(Updates.releasesURL(environment: testing).absoluteString == "file:///tmp/x.json"
+          && Updates.repositoryURL(environment: testing) == "file:///tmp/r.git", "overrides used with the test switch")
+    check(Updates.latestRelease == "https://api.github.com/repos/frank1ebaby/SonicBoom/releases/latest"
+          && Updates.repository == "https://github.com/frank1ebaby/SonicBoom.git", "the real repository")
+
+    // A file:// stand-in goes through the same fetch code (app and boom).
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sb-updates-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let json = dir.appendingPathComponent("latest.json")
+    try? Data(#"{"tag_name":"v9.9.9"}"#.utf8).write(to: json)
+    var env = [Updates.testVariable: "1", "SONIC_BOOM_RELEASES_URL": json.absoluteString]
+    let fetched = await Updates.fetchLatestTag(environment: env, currentVersion: "0.5.1")
+    check(fetched == .success("v9.9.9"), "fetch from a file:// stand-in (async)")
+    check(BoomUpdate.fetchLatestTag(environment: env, currentVersion: "0.5.1") == .success("v9.9.9"), "fetch from a file:// stand-in (boom)")
+    env["SONIC_BOOM_RELEASES_URL"] = dir.appendingPathComponent("missing.json").absoluteString
+    if case .failure = BoomUpdate.fetchLatestTag(environment: env, currentVersion: "0.5.1") {
+        check(true, "a missing stand-in fails cleanly")
+    } else { check(false, "a missing stand-in fails cleanly") }
+    let request = Updates.request(environment: [:], currentVersion: "0.5.1")
+    check(request.value(forHTTPHeaderField: "User-Agent") == "SonicBoom/0.5.1" && request.value(forHTTPHeaderField: "Authorization") == nil,
+          "plain User-Agent, no token")
+
+    // The cache.
+    let cacheURL = dir.appendingPathComponent("home/update.json")
+    check(Updates.loadCache(cacheURL) == Updates.Cache(), "no cache → empty")
+    let stamp = Date(timeIntervalSince1970: 1_800_000_000)
+    let cache = Updates.Cache(lastChecked: stamp, latestVersion: "0.5.2", cliNotified: "0.5.2", dismissed: nil)
+    Updates.saveCache(cache, to: cacheURL)
+    check(Updates.loadCache(cacheURL) == cache, "cache round trip")
+    let mode = (try? FileManager.default.attributesOfItem(atPath: cacheURL.path)[.posixPermissions] as? Int) ?? 0
+    check(mode == 0o600, "cache is 0600")
+    try? Data("{broken".utf8).write(to: cacheURL)
+    check(Updates.loadCache(cacheURL) == Updates.Cache(), "broken cache → empty")
+
+    // Rules.
+    let now = Date()
+    check(Updates.isDue(lastChecked: nil, now: now) && Updates.isDue(lastChecked: now.addingTimeInterval(-25 * 3600), now: now)
+          && !Updates.isDue(lastChecked: now.addingTimeInterval(-3600), now: now)
+          && Updates.isDue(lastChecked: now.addingTimeInterval(3600), now: now), "once a day (and a clock that went back)")
+    check(Updates.isEnabled(setting: true, environment: [:]) && !Updates.isEnabled(setting: false, environment: [:])
+          && !Updates.isEnabled(setting: true, environment: [Updates.offVariable: "1"])
+          && !Updates.isEnabled(setting: true, environment: [Updates.offVariable: "YES"])
+          && Updates.isEnabled(setting: true, environment: [Updates.offVariable: "0"]), "off switch: setting and environment")
+    var c = Updates.Cache(latestVersion: "0.5.2")
+    check(Updates.available(c, current: "0.5.1") == "0.5.2" && Updates.available(c, current: "0.5.2") == nil, "available")
+    check(Updates.pendingNotice(c, current: "0.5.1") == "0.5.2", "boom notice pending")
+    c.cliNotified = "0.5.2"
+    check(Updates.pendingNotice(c, current: "0.5.1") == nil, "boom notice only once per version")
+    c.latestVersion = "0.5.3"
+    check(Updates.pendingNotice(c, current: "0.5.1") == "0.5.3", "a newer version is announced again")
+    check(Updates.barVersion(c, current: "0.5.1") == "0.5.3", "bar shows")
+    c.dismissed = "0.5.3"
+    check(Updates.barVersion(c, current: "0.5.1") == nil, "Later hides the bar for that version")
+    c.latestVersion = "0.5.4"
+    check(Updates.barVersion(c, current: "0.5.1") == "0.5.4", "the bar comes back for a newer one")
+    check(Updates.notice("0.5.2", current: "0.5.1") == "Sonic Boom 0.5.2 is available (you have 0.5.1). Run: boom --update",
+          "notice text")
+
+    // The reply field.
+    let reply = BoomReply(ok: true, update: "0.5.2")
+    let decoded = try? JSONDecoder().decode(BoomReply.self, from: JSONEncoder().encode(reply))
+    check(decoded?.update == "0.5.2", "BoomReply.update round trip")
+    check((try? JSONDecoder().decode(BoomReply.self, from: Data(#"{"ok":true}"#.utf8)))?.update == nil, "older replies decode")
+
+    // boom --update: where it installs.
+    let home = "/Users/someone"
+    let h = ["HOME": home]
+    check(BoomUpdate.location(of: URL(fileURLWithPath: "/Applications/Sonic Boom.app"), environment: h) == .system
+          && BoomUpdate.location(of: URL(fileURLWithPath: home + "/Applications/Sonic Boom.app"), environment: h) == .user
+          && BoomUpdate.location(of: URL(fileURLWithPath: "/src/sonic-boom/build/Sonic Boom.app"), environment: h) == nil
+          && BoomUpdate.location(of: URL(fileURLWithPath: "/Applications/Other.app"), environment: h) == nil,
+          "installed locations (a build folder doesn't count)")
+    check(BoomUpdate.installArguments(.user) == ["--user"] && BoomUpdate.installArguments(.system).isEmpty, "install.sh gets --user for ~/Applications")
+    check(BoomUpdate.location(of: URL(fileURLWithPath: "/tmp/x/SystemApps/Sonic Boom.app"),
+                              environment: ["HOME": home, "SONIC_BOOM_SYSTEM_APPS": "/tmp/x/SystemApps"]) == nil
+          && BoomUpdate.location(of: URL(fileURLWithPath: "/tmp/x/SystemApps/Sonic Boom.app"),
+                                 environment: ["HOME": home, "SONIC_BOOM_INSTALL_TEST": "1", "SONIC_BOOM_SYSTEM_APPS": "/tmp/x/SystemApps"]) == .system,
+          "the stand-in /Applications counts only in test mode")
+    let temp = BoomUpdate.makeTempFolder(["TMPDIR": dir.path])
+    check(temp?.lastPathComponent.hasPrefix("sonic-boom-update.") == true && temp.map { FileManager.default.fileExists(atPath: $0.path) } == true,
+          "temp folder made")
+    if let temp { BoomUpdate.removeTempFolder(temp); check(!FileManager.default.fileExists(atPath: temp.path), "temp folder removed") }
+    let keep = dir.appendingPathComponent("keep-me")
+    try? FileManager.default.createDirectory(at: keep, withIntermediateDirectories: true)
+    BoomUpdate.removeTempFolder(keep)
+    check(FileManager.default.fileExists(atPath: keep.path), "only its own temp folders are removed")
+}
+
+func testMigration() {
+    section("Migration from 0.2.0's ~/Library files")
+    let fm = FileManager.default
+    let root = tempFolder("boom-mig")
+    let library = root.appendingPathComponent("Library")
+    let home = SonicBoomHome(root: root.appendingPathComponent(".sonic-boom"))
+    let domain = "boom-mig-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: domain)!
+    defaults.setPersistentDomain(["engine": "deepseek", "tone.cloud": "ICL_voice", "tone.deepseek": "tide",
+                                  "tone.say": "", "muted": true, "NSWindow Frame main": "1 2 3 4"], forName: domain)
+    let oldLogDir = library.appendingPathComponent("Logs/Sonic Boom")
+    try? fm.createDirectory(at: oldLogDir, withIntermediateDirectories: true)
+    try? Data("2026-12-15 old line\n".utf8).write(to: oldLogDir.appendingPathComponent("speech.log"))
+    for path in ["Application Support/Sonic Boom", "Caches/local.sonic-boom.app", "HTTPStorages/local.sonic-boom.app",
+                 "Logs/Other App", "Caches/other.app"] {
+        try? fm.createDirectory(at: library.appendingPathComponent(path), withIntermediateDirectories: true)
+    }
+    try? fm.createDirectory(at: library.appendingPathComponent("Preferences"), withIntermediateDirectories: true)
+    try? Data("plist".utf8).write(to: library.appendingPathComponent("Preferences/\(domain).plist"))
+    try? Data("keep".utf8).write(to: library.appendingPathComponent("Preferences/other.app.plist"))
+
+    let migration = LegacyMigration(home: home, library: library, oldDefaults: defaults, oldDomain: domain)
+    let report = migration.run()
+    let settings = SettingsStore(url: home.settingsURL).settings
+    check(report.settingsMoved && settings.engine == "deepseek" && settings.muted
+          && settings.voices == ["cloud": "ICL_voice", "deepseek": "tide"], "settings moved (\(settings))")
+    check(report.logMoved && ((try? String(contentsOf: home.speechLogURL, encoding: .utf8)) ?? "").contains("old line"),
+          "log moved")
+    check(defaults.persistentDomain(forName: domain)?.isEmpty ?? true, "old preferences domain removed")
+    for path in ["Logs/Sonic Boom", "Application Support/Sonic Boom", "Caches/local.sonic-boom.app",
+                 "HTTPStorages/local.sonic-boom.app", "Preferences/\(domain).plist"] {
+        check(!fm.fileExists(atPath: library.appendingPathComponent(path).path), "removed \(path)")
+    }
+    for path in ["Logs/Other App", "Caches/other.app", "Preferences/other.app.plist"] {
+        check(fm.fileExists(atPath: library.appendingPathComponent(path).path), "kept unrelated \(path)")
+    }
+    check(perms(home.root) == 0o700 && perms(home.speechLogURL) == 0o600, "new files private")
+
+    // Second run: nothing to do, nothing overwritten.
+    SettingsStore(url: home.settingsURL).update { $0.engine = "say" }
+    defaults.setPersistentDomain(["engine": "cloud"], forName: domain) // e.g. an old build ran again
+    let again = migration.run()
+    check(!again.settingsMoved && !again.logMoved, "second run moves nothing")
+    check(SettingsStore(url: home.settingsURL).settings.engine == "say", "existing settings.json not overwritten")
+    check(defaults.persistentDomain(forName: domain)?.isEmpty ?? true, "stray old preferences still cleared")
+    try? fm.removeItem(at: root)
+}
+
+@main
+struct EngineTests {
+    static func main() async {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        // Fail loudly (not silently die) if a socket write ever raises SIGPIPE.
+        signal(SIGPIPE) { _ in
+            let m = "  FAIL SIGPIPE raised\n"
+            write(1, m, m.utf8.count)
+            exit(1)
+        }
+        let binary = CommandLine.arguments.dropFirst().first ?? ""
+        testTextCleaner()
+        testVolcFrames()
+        testPCMConversion()
+        testEngineFactory()
+        testCLIParsing()
+        testSayVoices()
+        testCredentials()
+        testHomeAndSettings()
+        testLogRotation()
+        testMigration()
+        await testUpdates()
+        await testDoubaoEngine()
+        await testDeepSeekEngine()
+        await testController()
+        if binary.isEmpty { print("(skipping socket tests: no binary given)") }
+        else { await testSocketAndBinary(binary: binary) }
+        print(failures == 0 ? "PASS: \(checks) checks" : "FAILED: \(failures) of \(checks) checks")
+        exit(failures == 0 ? 0 : 1)
+    }
+}

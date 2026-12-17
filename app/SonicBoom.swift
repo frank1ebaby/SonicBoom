@@ -1,0 +1,557 @@
+// Sonic Boom — a tiny window that speaks whatever is typed into it.
+//
+// Built for computer-use agents: they can open this app, click the text box, type, and press
+// Return to be heard. The `boom` CLI sends text to the same app over a private socket. Speech is
+// synthesized and played inside the app (see app/Speech); nothing else needs to be installed.
+//
+// Build: scripts/build.sh (swiftc, no Xcode project).
+
+import AppKit
+import SwiftUI
+
+// MARK: - Entry
+
+@main
+enum Entry {
+    static func main() {
+        // Socket writes to a client that already hung up must fail with EPIPE, not kill the app.
+        signal(SIGPIPE, SIG_IGN)
+        let args = Array(CommandLine.arguments.dropFirst())
+        let name = (CommandLine.arguments.first as NSString?)?.lastPathComponent ?? ""
+        if name == "boom" || args.first == "--cli" {
+            exit(BoomCLI.run(args))
+        }
+        SonicBoomApp.main()
+    }
+}
+
+struct SpokenLine: Identifiable {
+    let id: UUID
+    let date = Date()
+    let text: String
+    let engine: EngineKind
+    let voice: String
+    let fromCLI: Bool
+    var status: LineStatus
+}
+
+// MARK: - Model
+
+@MainActor
+final class BoomModel: ObservableObject {
+    static let shared = BoomModel()
+    /// Messages shown in the window. Memory only: cleared when the app quits.
+    static let historyLimit = 10
+
+    @Published var engine: EngineKind {
+        didSet {
+            store.update { $0.engine = engine.rawValue }
+            voice = savedVoice(for: engine)
+        }
+    }
+    /// Voice id in the window's field; remembered separately for each engine. The field starts with
+    /// the engine's default; a cloud engine refuses to speak while it's blank (0.4.0).
+    @Published var voice: String {
+        didSet { store.update { [engine, voice] in $0.voices[engine.rawValue] = SavedVoices.stored(voice, for: engine) } }
+    }
+    /// Compact and Pin: just the text box, Speak and Expand, pinned above other apps on every
+    /// desktop, so an agent working in a browser can still reach it without it taking much room.
+    @Published var compact: Bool {
+        didSet {
+            guard oldValue != compact else { return }
+            store.update { [compact] in $0.compact = compact }
+            // After SwiftUI has swapped the layout, so the window's minimum size already fits it.
+            DispatchQueue.main.async { [weak self] in
+                self?.applyCompact(resize: true)
+                self?.requestFocus()
+            }
+        }
+    }
+    /// The "?" popover that explains Compact and Pin.
+    @Published var showCompactHelp = false
+    /// The "?" beside the Voice ID field.
+    @Published var showVoiceHelp = false
+    @Published var muted: Bool {
+        didSet {
+            guard controller.muted != muted else { return }
+            controller.setMuted(muted)
+            store.update { [muted] in $0.muted = muted }
+            setStatus(muted ? "Muted." : "Engine Ready.")
+        }
+    }
+    /// Text box contents. Kept here rather than in view @State: the Command Line Tools
+    /// toolchain lacks the SwiftUI macro plugin that @State needs.
+    @Published var draft = ""
+    @Published private(set) var lines: [SpokenLine] = []
+    @Published private(set) var status = "Loading your shell settings…"
+    @Published private(set) var statusIsError = false
+    /// Voices installed for macOS say, grouped for the window's menu (loaded at launch).
+    @Published private(set) var sayVoiceSections: [SayVoiceSection] = []
+    /// Where each cloud engine's key comes from (Settings, ~/.zshrc, or nowhere).
+    @Published private(set) var keySources: [EngineKind: KeySource] = [:]
+    /// The latest Save, Remove or Test result per engine, shown on the Settings page.
+    @Published private(set) var keyMessages: [EngineKind: KeyMessage] = [:]
+    // MARK: Updates (0.5.1); the logic is in UpdateChecks.swift.
+
+    /// This copy's version (Info.plist).
+    let currentVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+    /// Settings ▸ General: check GitHub for a newer release once a day.
+    @Published var checkForUpdates: Bool {
+        didSet { store.update { [checkForUpdates] in $0.checkForUpdates = checkForUpdates } }
+    }
+    /// What the daily check found and what the person was shown (~/.sonic-boom/update.json).
+    @Published var updateCache = Updates.Cache()
+    /// The latest manual check's result, shown in Settings ▸ General.
+    @Published var updateCheckMessage: String?
+    @Published var isCheckingForUpdates = false
+
+    /// Bumped to ask the text box to take keyboard focus.
+    @Published private(set) var focusRequest = 0
+
+    var isSpeaking: Bool { lines.contains { $0.status == .speaking } }
+
+    func requestFocus() { focusRequest += 1 }
+
+    func clearHistory() { lines.removeAll() }
+
+    let home = SonicBoomHome()
+    let store: SettingsStore
+    let controller: SpeechController
+    let secrets: SecretStore
+    /// Keys saved in the Keychain and the ~/.zshrc environment; in memory only.
+    private var savedKeys: [String: String] = [:]
+    private(set) var shellEnvironment: [String: String] = [:]
+    /// Test lines started from Settings, by line id.
+    private var keyTests: [UUID: EngineKind] = [:]
+    private var server: BoomServer?
+    private var ready = false
+    private var readyWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private init() {
+        // Move 0.2.0's files out of ~/Library (does nothing once done).
+        _ = LegacyMigration(home: home, library: FileManager.default.homeDirectoryForCurrentUser
+                                .appendingPathComponent("Library"),
+                            oldDefaults: .standard, oldDomain: LegacyMigration.oldBundleID).run()
+        store = SettingsStore(url: home.settingsURL)
+        secrets = KeychainStore(home: home)
+        // Engines removed in later versions (e.g. 0.2.1's "local") fall back to the defaults.
+        store.update { settings in
+            settings.voices = SavedVoices.cleanedInUse(settings.voices)
+            settings.savedVoices = SavedVoices.cleaned(settings.savedVoices)
+            if EngineKind(rawValue: settings.engine) == nil { settings.engine = EngineKind.cloud.rawValue }
+        }
+        let saved = store.settings
+        let initial = EngineKind(rawValue: saved.engine) ?? .cloud
+        controller = SpeechController(log: SpeechLog(url: home.speechLogURL), muted: saved.muted)
+        engine = initial
+        voice = saved.voices[initial.rawValue] ?? initial.defaultVoice
+        savedVoices = saved.savedVoices
+        muted = saved.muted
+        compact = saved.compact
+        checkForUpdates = saved.checkForUpdates
+        updateCache = Updates.loadCache(Updates.cacheURL(home: home))
+        controller.onStatus = { [weak self] id, status in self?.lineChanged(id, status) }
+        startServer()
+        if store.recoveredFromBadFile {
+            setStatus("settings.json couldn't be read; it was kept as settings.json.bad and defaults are in use.",
+                      error: true)
+        }
+        Task { await loadCredentials() }
+        Task { await loadSayVoices() }
+        Task { await runUpdateChecks() }
+    }
+
+    private func loadSayVoices() async {
+        let voices = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: SayRunner.installedVoices()) }
+        }
+        sayVoiceSections = SayRunner.sections(voices, preferredLanguages: Locale.preferredLanguages)
+    }
+
+    /// True if `name` is one of the installed say voices.
+    func isInstalledSayVoice(_ name: String) -> Bool {
+        sayVoiceSections.contains { $0.voices.contains { $0.name == name } }
+    }
+
+    // MARK: Saved voices (Settings ▸ Voices)
+
+    /// Voice IDs saved per cloud engine, keyed by engine raw value.
+    @Published private(set) var savedVoices: [String: [String]]
+
+    func savedVoices(for engine: EngineKind) -> [String] { savedVoices[engine.rawValue] ?? [] }
+
+    /// What the window's Voice ID list offers: the built-in voices, then the saved ones.
+    func voiceChoices(for engine: EngineKind) -> [String] { engine.builtInVoices + savedVoices(for: engine) }
+
+    /// Adds `id` to the engine's list; returns why it can't, or nil when saved.
+    func addSavedVoice(_ id: String, for engine: EngineKind) -> String? {
+        switch SavedVoices.adding(id, for: engine, to: savedVoices(for: engine)) {
+        case .failure(let error): return error.message
+        case .success(let list):
+            setSavedVoices(list, for: engine)
+            return nil
+        }
+    }
+
+    func removeSavedVoice(_ id: String, for engine: EngineKind) {
+        setSavedVoices(savedVoices(for: engine).filter { $0 != id }, for: engine)
+    }
+
+    private func setSavedVoices(_ list: [String], for engine: EngineKind) {
+        savedVoices[engine.rawValue] = list.isEmpty ? nil : list
+        store.update { [list] in $0.savedVoices[engine.rawValue] = list.isEmpty ? nil : list }
+    }
+
+    /// The engine's remembered voice, or its default when none was chosen.
+    private func savedVoice(for engine: EngineKind) -> String {
+        store.settings.voices[engine.rawValue] ?? engine.defaultVoice
+    }
+
+    /// Window position lives in settings.json instead of macOS preferences.
+    func attach(_ window: NSWindow) {
+        window.setFrameAutosaveName("")
+        window.isRestorable = false
+        if !compact, let frame = store.settings.windowFrame {
+            window.setFrame(from: frame)
+            // A frame saved by an older, smaller layout must not squeeze this one.
+            var f = window.frame
+            if f.width < 520 || f.height < 460 {
+                f.origin.y -= max(0, 460 - f.height)
+                f.size = NSSize(width: max(f.width, 520), height: max(f.height, 460))
+                window.setFrame(f, display: false)
+            }
+        }
+        // Each layout remembers its own frame.
+        frameSaver = FrameSaver(window: window) { [weak self] frame in
+            guard let self else { return }
+            if self.compact { self.store.update { $0.compactFrame = frame } }
+            else { self.store.update { $0.windowFrame = frame } }
+        }
+        mainWindow = window
+        applyCompact(resize: compact)
+    }
+
+    /// The Settings window floats with the compact one, so it never opens hidden behind it.
+    func attachSettings(_ window: NSWindow) {
+        settingsWindow = window
+        applyCompact(resize: false)
+        // macOS titles a tabbed Settings window after the open tab; keep it "Settings".
+        window.title = "Settings"
+        settingsTitleWatch = window.observe(\.title, options: [.new]) { window, _ in
+            DispatchQueue.main.async { if window.title != "Settings" { window.title = "Settings" } }
+        }
+    }
+
+    private var settingsTitleWatch: NSKeyValueObservation?
+
+    private weak var mainWindow: NSWindow?
+    private weak var settingsWindow: NSWindow?
+
+    static let compactSize = NSSize(width: 380, height: 160)
+
+    /// Floats (or not) and, when `resize`, moves the window to the saved frame of its layout. A
+    /// first compact window keeps the full window's top-left corner.
+    private func applyCompact(resize: Bool) {
+        for window in [mainWindow, settingsWindow].compactMap({ $0 }) {
+            window.level = compact ? .floating : .normal
+        }
+        // Only the main window follows the user to every Space and over full-screen apps.
+        guard let window = mainWindow else { return }
+        let everywhere: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        if compact { window.collectionBehavior.formUnion(everywhere) }
+        else { window.collectionBehavior.subtract(everywhere) }
+        guard resize else { return }
+
+        let current = window.frame
+        let saved = compact ? store.settings.compactFrame : store.settings.windowFrame
+        if let saved {
+            window.setFrame(from: saved)
+        } else {
+            let size = compact ? Self.compactSize : NSSize(width: 600, height: 580)
+            window.setFrame(NSRect(x: current.minX, y: current.maxY - size.height,
+                                   width: size.width, height: size.height), display: true)
+        }
+    }
+    private var frameSaver: FrameSaver?
+
+    private func startServer() {
+        let server = BoomServer(path: home.socketPath) { request in await BoomModel.shared.handle(request) }
+        do {
+            try server.start()
+            self.server = server
+        } catch {
+            setStatus("The boom command can't reach this window: \(error).", error: true)
+        }
+    }
+
+    func shutdown() {
+        controller.stop()
+        server?.stop()
+    }
+
+    /// Reads the keys once at launch, off the main thread: those saved in the Keychain, and the
+    /// ~/.zshrc environment (GUI apps don't inherit it, so an interactive zsh prints it; see
+    /// ShellEnvironment). Both stay in memory only.
+    private func loadCredentials() async {
+        let secrets = self.secrets
+        async let shell = Self.offMain { ShellEnvironment.capture() }
+        async let saved = Self.offMain { () -> ([String: String], String?) in
+            do { return (try secrets.load(), nil) } catch { return ([:], "\(error)") }
+        }
+        let (loaded, (keys, keychainError)) = await (shell, saved)
+        shellEnvironment = loaded ?? ProcessInfo.processInfo.environment
+        savedKeys = keys
+        refreshKeys()
+        if let keychainError {
+            setStatus("Couldn't read the keys saved in Settings (\(keychainError)).", error: true)
+        } else if loaded == nil {
+            setStatus("Couldn't read ~/.zshrc settings; only keys saved in Settings are used.", error: true)
+        } else if !statusIsError {
+            setStatus(muted ? "Muted." : "Engine Ready.")
+        }
+        ready = true
+        readyWaiters.forEach { $0.resume() }
+        readyWaiters.removeAll()
+    }
+
+    nonisolated private static func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: work()) }
+        }
+    }
+
+    private func refreshKeys() {
+        controller.environment = Credentials.merge(saved: savedKeys, shell: shellEnvironment)
+        var sources: [EngineKind: KeySource] = [:]
+        for engine in Credentials.cloudEngines {
+            sources[engine] = Credentials.source(engine, saved: savedKeys, shell: shellEnvironment)
+        }
+        keySources = sources
+    }
+
+    func keySource(_ engine: EngineKind) -> KeySource {
+        engine == .say ? .saved : keySources[engine] ?? .none
+    }
+
+    /// A saved value, for the Settings page (keys are shown masked there).
+    func savedValue(_ name: String) -> String? { Credentials.value(name, in: savedKeys) }
+
+    /// The value in use from ~/.zshrc, for showing the Resource ID it supplies.
+    func shellValue(_ name: String) -> String? { Credentials.value(name, in: shellEnvironment) }
+
+    /// Replaces `engine`'s saved keys with `values` (an empty dictionary removes them). Re-reads
+    /// the Keychain first so the other engine's keys are kept even if the launch read failed.
+    func saveKeys(_ engine: EngineKind, _ values: [String: String]) async {
+        let secrets = self.secrets
+        let names = Credentials.names(engine)
+        let result = await Self.offMain { () -> ([String: String]?, String?) in
+            do {
+                var all = try secrets.load()
+                for name in names { all[name] = Credentials.value(name, in: values) }
+                for name in Credentials.retiredNames(engine) { all[name] = nil }
+                try secrets.save(all)
+                return (all, nil)
+            } catch {
+                return (nil, "\(error)")
+            }
+        }
+        if let all = result.0 {
+            savedKeys = all
+            refreshKeys()
+            let removing = values.isEmpty
+            keyMessages[engine] = KeyMessage(removing ? "Removed the saved keys." : "Saved to your Keychain.")
+        } else {
+            keyMessages[engine] = KeyMessage("Couldn't save: \(result.1 ?? "unknown error").", isError: true)
+        }
+    }
+
+    func showKeyMessage(_ engine: EngineKind, _ text: String, isError: Bool = false) {
+        keyMessages[engine] = KeyMessage(text, isError: isError)
+    }
+
+    /// Speaks a short line with `engine`. The user judges it by ear; Settings shows only a failure.
+    func testKey(_ engine: EngineKind) {
+        guard keySource(engine) != .none else {
+            keyMessages[engine] = KeyMessage("No key yet: save one first.", isError: true)
+            return
+        }
+        let text = "This is \(engine.label), ready to speak."
+        let (result, id) = start(text, engine: engine, voice: savedVoice(for: engine), fromCLI: false)
+        if let id {
+            keyTests[id] = engine
+            keyMessages[engine] = nil   // the user hears the result; only a failure is shown
+        } else {
+            keyMessages[engine] = KeyMessage(result == "muted" ? "Muted: turn off Mute to test." : "Couldn't start the test.",
+                                             isError: true)
+        }
+    }
+
+    func waitUntilReady() async {
+        if ready { return }
+        await withCheckedContinuation { readyWaiters.append($0) }
+    }
+
+    /// Requests from the boom CLI.
+    func handle(_ request: BoomRequest) async -> BoomReply {
+        switch request.cmd {
+        case .speak:
+            await waitUntilReady()
+            let engine = request.engine.flatMap(EngineKind.init(rawValue:)) ?? self.engine
+            let voice = request.voice ?? (engine == self.engine ? self.voice : savedVoice(for: engine))
+            let result = speak(request.text ?? "", engine: engine, voice: voice, fromCLI: true)
+            return BoomReply(ok: true, result: result, update: updateForReply(status: false))
+        case .mute, .unmute:
+            muted = request.cmd == .mute
+            return BoomReply(ok: true, muted: muted, update: updateForReply(status: false))
+        case .stop:
+            controller.stop()
+            return BoomReply(ok: true, update: updateForReply(status: false))
+        case .status:
+            await waitUntilReady()   // key sources are known once the launch read is done
+            var keys: [String: String] = [:]
+            for engine in Credentials.cloudEngines { keys[engine.rawValue] = keySource(engine).rawValue }
+            return BoomReply(ok: true, muted: muted, engine: engine.rawValue, voice: voice, keys: keys,
+                             compact: compact, savedVoices: savedVoices, update: updateForReply(status: true))
+        }
+    }
+
+    /// Speaks with the window's engine and voice; returns the result ("accepted", "muted",
+    /// "no-voice", "empty").
+    @discardableResult
+    func speak(_ raw: String) -> String {
+        speak(raw, engine: engine, voice: voice, fromCLI: false)
+    }
+
+    private func speak(_ raw: String, engine: EngineKind, voice rawVoice: String, fromCLI: Bool) -> String {
+        start(raw, engine: engine, voice: rawVoice, fromCLI: fromCLI).result
+    }
+
+    /// Starts a line; returns the CLI result word and, when accepted, the line's id.
+    private func start(_ raw: String, engine: EngineKind, voice rawVoice: String,
+                       fromCLI: Bool) -> (result: String, id: UUID?) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let voice = rawVoice.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return ("empty", nil) }
+        // A cloud engine needs a voice: a blank field is an error, not a hidden default.
+        if engine != .say, voice.isEmpty, !controller.muted {
+            setStatus("Enter a voice ID.", error: true)
+            return ("no-voice", nil)
+        }
+        switch controller.speak(text, engine: engine, voice: voice) {
+        case .muted:
+            setStatus("Muted. Unmute to speak.", error: true)
+            return ("muted", nil)
+        case .empty:
+            return ("empty", nil)
+        case .accepted(let id):
+            let shown = voice.isEmpty ? (engine == .say ? "system voice" : engine.defaultVoice) : voice
+            lines.insert(SpokenLine(id: id, text: text, engine: engine, voice: shown, fromCLI: fromCLI,
+                                    status: .speaking), at: 0)
+            if lines.count > BoomModel.historyLimit { lines.removeLast(lines.count - BoomModel.historyLimit) }
+            setStatus("Speaking via \(engine.label).")
+            return ("accepted", id)
+        }
+    }
+
+    private func lineChanged(_ id: UUID, _ status: LineStatus) {
+        guard let index = lines.firstIndex(where: { $0.id == id }) else { return }
+        lines[index].status = status
+        let engine = lines[index].engine
+        if let tested = keyTests[id], status != .speaking {
+            keyTests[id] = nil
+            switch status {
+            case .fellBack(let reason):
+                keyMessages[tested] = KeyMessage("Failed: \(reason). The macOS built-in voice read it instead.", isError: true)
+            case .failed(let reason): keyMessages[tested] = KeyMessage("Failed: \(reason).", isError: true)
+            default: break
+            }
+        }
+        switch status {
+        case .spoken where index == 0: setStatus("Engine Ready.")
+        // Short on purpose: the reason, and whether the built-in voice took over, are in Recent.
+        case .fellBack, .failed: setStatus("\(engine.label) failed.", error: true)
+        default: break
+        }
+    }
+
+    private func setStatus(_ text: String, error: Bool = false) {
+        status = text
+        statusIsError = error
+    }
+}
+
+// MARK: - Window helpers
+
+/// Reports the window's frame whenever it's moved or resized.
+@MainActor
+final class FrameSaver: NSObject {
+    private let onChange: (String) -> Void
+
+    init(window: NSWindow, onChange: @escaping (String) -> Void) {
+        self.onChange = onChange
+        super.init()
+        for name in [NSWindow.didMoveNotification, NSWindow.didEndLiveResizeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(changed(_:)), name: name, object: window)
+        }
+    }
+
+    @objc private func changed(_ note: Notification) {
+        if let window = note.object as? NSWindow { onChange(window.frameDescriptor) }
+    }
+}
+
+/// Hands the hosting NSWindow to `onWindow` once, when the view joins it.
+struct WindowReader: NSViewRepresentable {
+    let onWindow: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> NSView { ReaderView(onWindow: onWindow) }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    final class ReaderView: NSView {
+        let onWindow: (NSWindow) -> Void
+        private var attached = false
+        init(onWindow: @escaping (NSWindow) -> Void) {
+            self.onWindow = onWindow
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, !attached else { return }
+            attached = true
+            onWindow(window)
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { BoomModel.shared.shutdown() }
+    }
+}
+
+struct SonicBoomApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @ObservedObject private var model = BoomModel.shared
+
+    var body: some Scene {
+        Window("Sonic Boom", id: "main") {
+            ContentView().environmentObject(model)
+        }
+        .defaultSize(width: 600, height: 580)
+        // The window's minimum size follows the layout: full or mini.
+        .windowResizability(.contentMinSize)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { Task { await model.checkFromMenu() } }
+            }
+        }
+
+        // ⌘, and the app menu's "Settings…".
+        SwiftUI.Settings {
+            SettingsView().environmentObject(model)
+        }
+    }
+}
