@@ -21,6 +21,10 @@ check() {  # name, actual, expected substring
     if [[ "$2" == *"$3"* ]]; then pass=$((pass + 1)); echo "ok   $1"
     else fail=$((fail + 1)); echo "FAIL $1"; echo "     expected: $3"; echo "     got: $2"; fi
 }
+check_not() {  # name, actual, substring that must NOT appear
+    if [[ "$2" != *"$3"* ]]; then pass=$((pass + 1)); echo "ok   $1"
+    else fail=$((fail + 1)); echo "FAIL $1"; echo "     must not contain: $3"; echo "     got: $2"; fi
+}
 appver() { /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Contents/Info.plist" 2>&1; }
 
 echo "== setup (a fake v9.9.9 release in a local repo)"
@@ -30,7 +34,8 @@ WORK="$TMP/work"; mkdir -p "$WORK" "$TMP/tmp"
 (cd "$ROOT" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf -) | (cd "$WORK" && tar -xf -)
 /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 9.9.9' "$WORK/app/Info.plist"
 g() { git -C "$WORK" -c user.name=test -c user.email=test@example.invalid -c init.defaultBranch=main "$@" >/dev/null 2>&1; }
-g init -q && g add -A && g commit -q -m "fake 9.9.9" && g tag v9.9.9 && g tag v9.9.8   # v9.9.8: a tag whose Info.plist says 9.9.9
+# v9.9.9 is annotated, like a real release tag; v9.9.8 is a plain tag whose Info.plist says 9.9.9.
+g init -q && g add -A && g commit -q -m "fake 9.9.9" && g tag -a v9.9.9 -m "Sonic Boom 9.9.9" && g tag v9.9.8
 git clone -q --bare "$WORK" "$TMP/remote.git" || { echo "couldn't make the bare repo"; exit 1; }
 for name in current:"v$CURRENT" new:v9.9.9 missing:v8.8.8 mismatch:v9.9.8; do
     printf '{"tag_name":"%s","name":"test"}' "${name#*:}" > "$TMP/${name%%:*}.json"
@@ -75,6 +80,7 @@ out="$(update new)"
 check "update: succeeds" "$out" "exit=0"
 check "update: says what it does" "$out" "Updating Sonic Boom $CURRENT → 9.9.9"
 check "update: done" "$out" "Updated to 9.9.9."
+check_not "update: no git tag warning" "$out" "is not a commit"
 check "update: the new app is installed" "$(appver "$h/SystemApps/Sonic Boom.app")" "9.9.9"
 check "update: boom --version" "$(HOME="$h" "$h/.local/bin/boom" --version 2>&1)" "Sonic Boom 9.9.9"
 check "update: boom still points at the app" "$(readlink "$h/.local/bin/boom")" "$h/SystemApps/Sonic Boom.app"

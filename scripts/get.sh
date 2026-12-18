@@ -53,8 +53,13 @@ main() {
     trap 'rm -rf -- "'"$tmp"'"' EXIT
 
     echo "Downloading Sonic Boom $tag…"
-    GIT_TERMINAL_PROMPT=0 git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$tag" -- \
-        "$repo" "$tmp/src" </dev/null || { echo "Couldn't download v$tag." >&2; return 1; }
+    # Fetch just this tag into an empty repo: `git clone --branch` on an annotated release tag prints
+    # a confusing "is not a commit!" warning.
+    {
+        git -c init.defaultBranch=main init --quiet "$tmp/src" &&
+        GIT_TERMINAL_PROMPT=0 git -C "$tmp/src" fetch --quiet --depth 1 -- "$repo" "refs/tags/v$tag:refs/tags/v$tag" &&
+        git -C "$tmp/src" -c advice.detachedHead=false checkout --quiet --detach "refs/tags/v$tag"
+    } </dev/null || { echo "Couldn't download v$tag." >&2; return 1; }
 
     local version
     version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$tmp/src/app/Info.plist" 2>/dev/null || true)"

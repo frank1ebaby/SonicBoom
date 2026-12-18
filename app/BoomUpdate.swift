@@ -2,7 +2,8 @@
 //
 //   1. this boom must be an installed copy (/Applications or ~/Applications)
 //   2. ask GitHub for the latest release; stop if it isn't newer
-//   3. git clone --depth 1 --branch <tag> into a new temp folder
+//   3. fetch just that tag (depth 1) into an empty repo in a new temp folder, and check it out
+//      (0.6.1: `git clone --branch` on an annotated tag printed a confusing warning)
 //   4. check the clone's Info.plist matches the tag
 //   5. run the clone's scripts/install.sh (with --user for an ~/Applications copy): it quits the app,
 //      builds, swaps the app in place and relinks boom, leaving settings and saved keys alone
@@ -63,9 +64,14 @@ enum BoomUpdate {
         let repository = Updates.repositoryURL(environment: env)
         var gitEnv = env
         gitEnv["GIT_TERMINAL_PROMPT"] = "0"   // never stop to ask for a password
-        let cloned = run("/usr/bin/git", ["-c", "advice.detachedHead=false", "clone", "--depth", "1", "--branch", tag, "--quiet", "--", repository, source.path],
-                         env: gitEnv, quiet: false)
-        guard cloned == 0 else { return fail("couldn't download \(tag) from \(repository). Nothing was changed.") }
+        let ref = "refs/tags/\(tag)"
+        let fetched = run("/usr/bin/git", ["-c", "init.defaultBranch=main", "init", "--quiet", source.path],
+                          env: gitEnv, quiet: false) == 0
+            && run("/usr/bin/git", ["-C", source.path, "fetch", "--quiet", "--depth", "1", "--", repository, "\(ref):\(ref)"],
+                   env: gitEnv, quiet: false) == 0
+            && run("/usr/bin/git", ["-C", source.path, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", ref],
+                   env: gitEnv, quiet: false) == 0
+        guard fetched else { return fail("couldn't download \(tag) from \(repository). Nothing was changed.") }
 
         let plist = source.appendingPathComponent("app/Info.plist")
         let downloaded = (NSDictionary(contentsOf: plist)?["CFBundleShortVersionString"] as? String) ?? "?"

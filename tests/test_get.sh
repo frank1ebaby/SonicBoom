@@ -18,6 +18,10 @@ check() {  # name, actual, expected substring
     if [[ "$2" == *"$3"* ]]; then pass=$((pass + 1)); echo "ok   $1"
     else fail=$((fail + 1)); echo "FAIL $1"; echo "     expected: $3"; echo "     got: $2"; fi
 }
+check_not() {  # name, actual, substring that must NOT appear
+    if [[ "$2" != *"$3"* ]]; then pass=$((pass + 1)); echo "ok   $1"
+    else fail=$((fail + 1)); echo "FAIL $1"; echo "     must not contain: $3"; echo "     got: $2"; fi
+}
 appver() { /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Contents/Info.plist" 2>&1; }
 
 echo "== setup (fake releases in local repos)"
@@ -26,12 +30,13 @@ WORK="$TMP/work"; mkdir -p "$WORK" "$TMP/tmp"
 (cd "$ROOT" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf -) | (cd "$WORK" && tar -xf -)
 g() { git -C "$WORK" -c user.name=test -c user.email=test@example.invalid -c init.defaultBranch=main "$@" >/dev/null 2>&1; }
 setver() { /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $1" "$WORK/app/Info.plist"; }
-# good.git: v9.9.9, then v9.10.0 (numerically higher) and a v10.0.0-beta that must be ignored.
+# good.git: v9.9.9 (a plain tag), then v9.10.0 (numerically higher, annotated like a real release)
+# and a v10.0.0-beta that must be ignored.
 setver 9.9.9;  g init -q && g add -A && g commit -q -m "9.9.9" && g tag v9.9.9
-setver 9.10.0; g commit -q -am "9.10.0" && g tag v9.10.0 && g tag v10.0.0-beta
+setver 9.10.0; g commit -q -am "9.10.0" && g tag -a v9.10.0 -m "Sonic Boom 9.10.0" && g tag v10.0.0-beta
 git clone -q --bare "$WORK" "$TMP/good.git" || { echo "couldn't make good.git"; exit 1; }
 # mismatch.git: the highest tag, v11.0.0, holds an Info.plist that says 9.10.0.
-g tag v11.0.0 && git clone -q --bare "$WORK" "$TMP/mismatch.git" || { echo "couldn't make mismatch.git"; exit 1; }
+g tag -a v11.0.0 -m "Sonic Boom 11.0.0" && git clone -q --bare "$WORK" "$TMP/mismatch.git" || { echo "couldn't make mismatch.git"; exit 1; }
 # empty.git: a repository with no release tags.
 git init -q --bare "$TMP/empty.git"
 
@@ -68,6 +73,7 @@ out="$(get "$h" "file://$TMP/good.git")"
 check "install: succeeds" "$out" "exit=0"
 check "install: picks the highest plain tag" "$out" "Downloading Sonic Boom 9.10.0"
 check "install: done" "$out" "Sonic Boom 9.10.0 is installed."
+check_not "install: no git tag warning" "$out" "is not a commit"
 check "install: app in /Applications stand-in" "$(appver "$h/SystemApps/Sonic Boom.app")" "9.10.0"
 check "install: boom --version" "$(HOME="$h" "$h/.local/bin/boom" --version 2>&1)" "Sonic Boom 9.10.0"
 check "install: boom links to the app" "$(readlink "$h/.local/bin/boom")" "$h/SystemApps/Sonic Boom.app"
