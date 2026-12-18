@@ -416,6 +416,27 @@ func testController() async {
     await c.waitForCurrent()
     check(sink.stopped && says.all.last == "|stalls halfway", "mid-message stall → whole message via say")
 
+    // Too much audio → cut off, whole message via say; exactly the limit is fine.
+    check(SpeechController.defaultMaxAudioBytes == 28_800_000, "audio cap: 10 minutes of 24 kHz 16-bit")
+    check(SpeechError.tooMuchAudio(28_800_000).description == "too much audio (over 28 MB)", "audio cap message")
+    engine = FakeEngine([.drip(chunks: 50, every: 5_000_000)])
+    sink = SilentSink()
+    (c, statuses) = makeController(engine, sink: sink, says: says, log: log)
+    c.maxAudioBytes = 8
+    began = Date()
+    c.speak("endless audio", engine: .cloud, voice: "")
+    await c.waitForCurrent()
+    check(sink.bytes.count <= 8 && sink.stopped, "audio past the cap never reaches the player (\(sink.bytes.count) bytes)")
+    check(says.all.last == "|endless audio" && statuses.all.last == "spoken (macOS built-in voice)", "too much audio → say")
+    check(Date().timeIntervalSince(began) < 0.5, "engine cut off promptly (\(Date().timeIntervalSince(began)))")
+    engine = FakeEngine([.audio(8)])
+    sink = SilentSink()
+    (c, statuses) = makeController(engine, sink: sink, says: says, log: log)
+    c.maxAudioBytes = 8
+    c.speak("just fits", engine: .cloud, voice: "")
+    await c.waitForCurrent()
+    check(sink.bytes.count == 8 && statuses.all.last == "spoken", "audio exactly at the cap is spoken")
+
     // Steady chunks slower than the limit in total, but never 0.3 s apart → no fallback.
     engine = FakeEngine([.drip(chunks: 6, every: 150_000_000)])
     (c, statuses) = makeController(engine, says: says, log: log)
@@ -640,6 +661,50 @@ func testSocketAndBinary(binary: String) async {
     try? FileManager.default.removeItem(at: boomDir)
 }
 
+func testConnectionLimit() async {
+    section("boom connection limit")
+    check(BoomServer.maxConnections == 10, "the app handles at most 10 boom requests at once")
+    let dir = URL(fileURLWithPath: "/tmp/boomc-\(getpid())")
+    try? FileManager.default.removeItem(at: dir)
+    let path = dir.appendingPathComponent("boom.sock").path
+    let server = BoomServer(path: path, maxConnections: 2) { request in
+        if request.text == "slow" { try? await Task.sleep(nanoseconds: 800_000_000) }
+        return BoomReply(ok: true, result: "accepted")
+    }
+    do { try server.start() } catch { check(false, "server starts: \(error)"); return }
+    defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+
+    // Raw request on a background thread, so the slow ones hold their slots meanwhile.
+    @Sendable func ask(_ text: String) async -> String {
+        await withCheckedContinuation { done in
+            DispatchQueue.global().async {
+                guard let fd = BoomSocket.connect(path) else { done.resume(returning: "no connection"); return }
+                defer { close(fd) }
+                BoomSocket.setTimeout(fd, seconds: 5)
+                _ = BoomSocket.writeAll(fd, BoomSocket.encodeLine(BoomRequest(cmd: .speak, text: text)))
+                done.resume(returning: String(decoding: BoomSocket.readLine(fd) ?? Data(), as: UTF8.self))
+            }
+        }
+    }
+    async let first = ask("slow")
+    async let second = ask("slow")
+    try? await Task.sleep(nanoseconds: 250_000_000)
+    let busy = await ask("third")
+    check(busy.contains("\"ok\":false") && busy.contains("too many boom commands"), "11th-style request is told to retry: \(busy)")
+    let slow = await [first, second]
+    check(slow.allSatisfy { $0.contains("accepted") }, "requests within the limit still finish")
+    let after = await ask("again")
+    check(after.contains("accepted"), "slots free up once requests finish")
+    // Probes (connect and hang up) while full don't wedge anything.
+    async let a = ask("slow")
+    async let b = ask("slow")
+    try? await Task.sleep(nanoseconds: 250_000_000)
+    for _ in 0..<50 { if let fd = BoomSocket.connect(path) { close(fd) } }
+    _ = await [a, b]
+    let last = await ask("last")
+    check(last.contains("accepted"), "50 hang-ups while full: server still answers")
+}
+
 func testEngineFactory() {
     section("Engine factory")
     let keys = ["DOUBAO_API_KEY": "a", "DEEPSEEK_API_KEY": "d"]
@@ -690,6 +755,26 @@ func testSayVoices() {
 
 func testCredentials() {
     section("Credentials")
+    check(Credentials.shellVariables == ["DOUBAO_API_KEY", "DOUBAO_RESOURCE_ID", "DEEPSEEK_API_KEY",
+                                         "SONIC_BOOM_NO_UPDATE_CHECK"], "only Sonic Boom's variables are read from the shell")
+    func payload(_ entries: [String]) -> Data {
+        var d = Data("noise\u{0}__SONIC_BOOM_ENV_BEGIN__\u{0}".utf8)
+        for e in entries { d.append(Data(e.utf8)); d.append(0) }
+        d.append(Data("__SONIC_BOOM_ENV_END__\u{0}".utf8))
+        return d
+    }
+    let parsed = ShellEnvironment.parse(payload(["GITHUB_TOKEN=ghp-secret", "DOUBAO_API_KEY=k=1", "PATH=/bin",
+                                                 "AWS_SECRET_ACCESS_KEY=aws", "SONIC_BOOM_NO_UPDATE_CHECK=1"]),
+                                        keeping: Credentials.shellVariables)
+    check(parsed == ["DOUBAO_API_KEY": "k=1", "SONIC_BOOM_NO_UPDATE_CHECK": "1"],
+          "shell: other secrets dropped, ours kept (\(parsed?.keys.sorted() ?? []))")
+    check(ShellEnvironment.parse(payload(["GITHUB_TOKEN=x"]), keeping: Credentials.shellVariables) == [:],
+          "shell read but nothing of ours → empty, not a failure")
+    check(ShellEnvironment.parse(payload([]), keeping: Credentials.shellVariables) == nil
+          && ShellEnvironment.parse(Data("no markers".utf8), keeping: Credentials.shellVariables) == nil,
+          "no environment printed → nil")
+    check(ShellEnvironment.keeping(Credentials.shellVariables, from: ["HOME": "/h", "DEEPSEEK_API_KEY": "d", "TOKEN": "t"])
+          == ["DEEPSEEK_API_KEY": "d"], "fallback environment is filtered the same way")
     let app = [Credentials.doubaoAPIKey: "api-1", Credentials.doubaoResourceID: "res-1"]
     check(Credentials.isComplete(.cloud, in: [Credentials.doubaoAPIKey: "api-2"]), "Doubao: API key")
     check(!Credentials.isComplete(.cloud, in: ["DOUBAO_APP_KEY": "a", "DOUBAO_ACCESS_KEY": "b"]),
@@ -1032,6 +1117,7 @@ struct EngineTests {
         await testController()
         if binary.isEmpty { print("(skipping socket tests: no binary given)") }
         else { await testSocketAndBinary(binary: binary) }
+        await testConnectionLimit()
         print(failures == 0 ? "PASS: \(checks) checks" : "FAILED: \(failures) of \(checks) checks")
         exit(failures == 0 ? 0 : 1)
     }

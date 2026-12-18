@@ -110,13 +110,21 @@ enum BoomSocket {
 final class BoomServer: @unchecked Sendable {
     typealias Handler = @MainActor (BoomRequest) async -> BoomReply
 
+    /// At most this many `boom` requests are handled at once; more are told to try again, so a
+    /// runaway script can't tie up the app (security checklist 3.4).
+    static let maxConnections = 10
+    static let busyMessage = "Sonic Boom is busy (too many boom commands at once); try again in a moment"
+
     let path: String
     private let handler: Handler
+    private let slots: Slots
     private var listener: Int32 = -1
 
-    init(path: String = BoomSocket.path(), handler: @escaping Handler) {
+    init(path: String = BoomSocket.path(), maxConnections: Int = BoomServer.maxConnections,
+         handler: @escaping Handler) {
         self.path = path
         self.handler = handler
+        self.slots = Slots(limit: maxConnections)
     }
 
     enum StartError: Error, CustomStringConvertible {
@@ -166,11 +174,52 @@ final class BoomServer: @unchecked Sendable {
         while true {
             let client = accept(fd, nil, nil)
             if client < 0 {
-                if errno == EINTR { continue }
-                return // listener closed
+                switch errno {
+                case EINTR, ECONNABORTED:
+                    continue
+                case EMFILE, ENFILE, ENOBUFS, ENOMEM:
+                    usleep(100_000) // out of file descriptors or memory: wait, never stop listening
+                    continue
+                default:
+                    return // listener closed
+                }
             }
-            DispatchQueue.global().async { [self] in serve(client) }
+            guard slots.take() else {
+                refuseBusy(client)
+                continue
+            }
+            DispatchQueue.global().async { [self] in
+                defer { slots.give() }
+                serve(client)
+            }
         }
+    }
+
+    /// Answers a request over the limit with a short "busy" reply, on the accept thread (at most
+    /// about a second), so a flood is handled one at a time instead of piling up threads.
+    private func refuseBusy(_ fd: Int32) {
+        defer { close(fd) }
+        var uid: uid_t = 0, gid: gid_t = 0
+        guard getpeereid(fd, &uid, &gid) == 0, uid == getuid() else { return }
+        BoomSocket.setTimeout(fd, seconds: 1)
+        guard let line = BoomSocket.readLine(fd), !line.isEmpty else { return } // probe or hang-up
+        _ = BoomSocket.writeAll(fd, BoomSocket.encodeLine(BoomReply(ok: false, error: Self.busyMessage)))
+    }
+
+    /// Counts the requests being handled.
+    private final class Slots: @unchecked Sendable {
+        private let lock = NSLock()
+        private let limit: Int
+        private var used = 0
+        init(limit: Int) { self.limit = limit }
+        func take() -> Bool {
+            lock.withLock {
+                guard used < limit else { return false }
+                used += 1
+                return true
+            }
+        }
+        func give() { lock.withLock { used -= 1 } }
     }
 
     private func serve(_ fd: Int32) {

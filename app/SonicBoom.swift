@@ -118,7 +118,8 @@ final class BoomModel: ObservableObject {
     let store: SettingsStore
     let controller: SpeechController
     let secrets: SecretStore
-    /// Keys saved in the Keychain and the ~/.zshrc environment; in memory only.
+    /// Keys saved in the Keychain, and Sonic Boom's own variables from ~/.zshrc (nothing else from
+    /// the shell is kept); in memory only.
     private var savedKeys: [String: String] = [:]
     private(set) var shellEnvironment: [String: String] = [:]
     /// Test lines started from Settings, by line id.
@@ -294,12 +295,13 @@ final class BoomModel: ObservableObject {
     /// ShellEnvironment). Both stay in memory only.
     private func loadCredentials() async {
         let secrets = self.secrets
-        async let shell = Self.offMain { ShellEnvironment.capture() }
+        async let shell = Self.offMain { ShellEnvironment.capture(keeping: Credentials.shellVariables) }
         async let saved = Self.offMain { () -> ([String: String], String?) in
             do { return (try secrets.load(), nil) } catch { return ([:], "\(error)") }
         }
         let (loaded, (keys, keychainError)) = await (shell, saved)
-        shellEnvironment = loaded ?? ProcessInfo.processInfo.environment
+        shellEnvironment = loaded
+            ?? ShellEnvironment.keeping(Credentials.shellVariables, from: ProcessInfo.processInfo.environment)
         savedKeys = keys
         refreshKeys()
         if let keychainError {

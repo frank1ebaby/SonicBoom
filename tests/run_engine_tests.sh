@@ -11,6 +11,6 @@ trap 'rm -rf "$OUT"' EXIT
 swiftc -parse-as-library -target "$(uname -m)-apple-macos13.0" \
     "$ROOT/tests/EngineTests.swift" "$ROOT"/app/Speech/*.swift "$ROOT/app/IPC.swift" "$ROOT/app/BoomCLI.swift" \
     "$ROOT/app/Home.swift" "$ROOT/app/Settings.swift" "$ROOT/app/Credentials.swift" \
-    "$ROOT/app/Updates.swift" "$ROOT/app/BoomUpdate.swift" \
+    "$ROOT/app/Updates.swift" "$ROOT/app/BoomUpdate.swift" "$ROOT/app/ShellEnvironment.swift" \
     -o "$OUT/engine-tests"
 "$OUT/engine-tests" "$ROOT/build/Sonic Boom.app/Contents/MacOS/SonicBoom"

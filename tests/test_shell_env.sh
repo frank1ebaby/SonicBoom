@@ -10,9 +10,12 @@ trap 'rm -rf "$TMP"' EXIT
 cat > "$TMP/main.swift" <<'EOF'
 import Foundation
 // usage: probe <timeout> [NAME | ?NAME ...]   (?NAME reports presence only, never the value)
+// Keeps the names asked about, or only those in PROBE_KEEP (comma-separated) when it is set.
 let args = CommandLine.arguments
 let started = Date()
-let env = ShellEnvironment.capture(timeout: Double(args[1]) ?? 10)
+let asked = Set(args.dropFirst(2).map { $0.hasPrefix("?") ? String($0.dropFirst()) : $0 })
+let keep = ProcessInfo.processInfo.environment["PROBE_KEEP"].map { Set($0.split(separator: ",").map(String.init)) } ?? asked
+let env = ShellEnvironment.capture(keeping: keep, timeout: Double(args[1]) ?? 10)
 print(String(format: "elapsed=%.1f", Date().timeIntervalSince(started)))
 guard let env else { print("result=nil"); exit(0) }
 print("result=ok")
@@ -54,6 +57,11 @@ zshrc "$TMP/holder" $'sleep 30 &!\nexport BOOM_TEST_KEY=held'
 out="$(probe "$TMP/holder" 10 BOOM_TEST_KEY)"
 check "background job holding the pipe: value" "$out" "BOOM_TEST_KEY=held"
 check "background job holding the pipe: no wait" "$out" "elapsed=0."
+
+zshrc "$TMP/mixed" $'export OTHER_SECRET=not-ours\nexport BOOM_TEST_KEY=ours'
+out="$(env -i HOME="$TMP" ZDOTDIR="$TMP/mixed" PATH=/usr/bin:/bin TMPDIR="$TMP/tmp" PROBE_KEEP=BOOM_TEST_KEY "$TMP/probe" 10 '?OTHER_SECRET' '?BOOM_TEST_KEY')"
+check "keeps only the names asked for: ours" "$out" "BOOM_TEST_KEY=<present>"
+check "keeps only the names asked for: others dropped" "$out" "OTHER_SECRET=<missing>"
 
 zshrc "$TMP/hang" 'sleep 30'
 out="$(probe "$TMP/hang" 2)"

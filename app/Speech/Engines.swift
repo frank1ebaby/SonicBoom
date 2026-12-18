@@ -58,6 +58,7 @@ enum SpeechError: Error, CustomStringConvertible {
     case transport(String)
     case noAudio
     case stalled(String)
+    case tooMuchAudio(Int)
     case playback(String)
 
     /// Short, secret-free label for logs and the status line.
@@ -70,6 +71,7 @@ enum SpeechError: Error, CustomStringConvertible {
         case .transport(let what): return "connection failed (\(what))"
         case .noAudio: return "no audio returned"
         case .stalled(let what): return what
+        case .tooMuchAudio(let bytes): return "too much audio (over \(bytes / 1_000_000) MB)"
         case .playback(let what): return "playback failed (\(what))"
         }
     }
