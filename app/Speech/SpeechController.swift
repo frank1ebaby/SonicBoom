@@ -59,6 +59,12 @@ final class SpeechController {
     /// Seconds without new audio before a cloud engine is abandoned for macOS say.
     var audioTimeout: TimeInterval = 5
 
+    /// Most audio one message may bring: 10 minutes of 24 kHz 16-bit mono PCM, about twice what
+    /// 800 characters take at the slowest voice. A server that sends more is cut off and the message
+    /// falls back to macOS say, so a misbehaving engine can't fill memory (security checklist 5.2).
+    nonisolated static let defaultMaxAudioBytes = 10 * 60 * 24_000 * 2
+    var maxAudioBytes = SpeechController.defaultMaxAudioBytes
+
     let log: SpeechLog
     /// The app saves this in settings.json; the controller only enforces it.
     private(set) var muted: Bool
@@ -166,10 +172,21 @@ final class SpeechController {
         let limit = audioTimeout
         let started = Date()
         let stalled = StallFlag()
-        let work = Task { try await engine.synthesize(text) { sink.enqueue($0) } }
+        let overflowed = StallFlag()
+        let budget = AudioBudget(limit: maxAudioBytes)
+        let work = Task {
+            try await engine.synthesize(text) { chunk in
+                guard budget.take(chunk.count) else { overflowed.set(); return } // the watchdog cancels
+                sink.enqueue(chunk)
+            }
+        }
         let watchdog = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 100_000_000)
+                if overflowed.isSet {
+                    work.cancel()
+                    return
+                }
                 if Date().timeIntervalSince(sink.lastAudio ?? started) > limit {
                     stalled.set()
                     work.cancel()
@@ -184,9 +201,11 @@ final class SpeechController {
         do {
             try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
         } catch {
+            if overflowed.isSet && !Task.isCancelled { throw SpeechError.tooMuchAudio(maxAudioBytes) }
             if stalled.isSet && !Task.isCancelled { throw stallError() }
             throw error
         }
+        if overflowed.isSet { throw SpeechError.tooMuchAudio(maxAudioBytes) }
         if stalled.isSet { throw stallError() }
     }
 
@@ -199,6 +218,21 @@ final class SpeechController {
             finish(Task.isCancelled ? .interrupted : .fellBack(reason))
         } catch {
             finish(Task.isCancelled ? .interrupted : .failed(reason))
+        }
+    }
+}
+
+/// Counts the audio bytes of one message; `take` fails once the total would pass `limit`.
+private final class AudioBudget: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private var used = 0
+    init(limit: Int) { self.limit = limit }
+    func take(_ bytes: Int) -> Bool {
+        lock.withLock {
+            guard used + bytes <= limit else { return false }
+            used += bytes
+            return true
         }
     }
 }

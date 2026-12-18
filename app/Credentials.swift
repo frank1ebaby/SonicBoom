@@ -23,6 +23,11 @@ enum Credentials {
     static let doubaoResourceID = "DOUBAO_RESOURCE_ID"
     static let deepSeekAPIKey = "DEEPSEEK_API_KEY"
 
+    /// Every variable the app reads from the user's shell; the rest of ~/.zshrc's environment is
+    /// dropped as it is read (security checklist 1.3).
+    static let shellVariables: Set<String> = [doubaoAPIKey, doubaoResourceID, deepSeekAPIKey,
+                                              Updates.offVariable]
+
     /// The engines that need a key.
     static let cloudEngines: [EngineKind] = [.cloud, .deepseek]
 

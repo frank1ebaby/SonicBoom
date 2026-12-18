@@ -2,10 +2,4 @@
 build/
 .env
 .env.*
-
-# Kept local, never published:
 private/
-agent/
-project.md
-project-init.md
-.git-internal/
