@@ -114,5 +114,6 @@ ln -s "$APP/Contents/MacOS/SonicBoom" "$CLI"
 echo "Installed: ~/.local/bin/boom -> $(show "$APP")"
 case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;
-    *) echo "Note: ~/.local/bin is not on your PATH; add it to use boom from a shell." ;;
+    *) echo "Note: ~/.local/bin is not on your PATH. To use boom from a shell, run this once and open a new window:"
+       echo "  echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.zshrc" ;;
 esac
