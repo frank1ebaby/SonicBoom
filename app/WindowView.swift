@@ -136,9 +136,13 @@ struct ContentView: View {
                 if model.engine == .say {
                     sayVoicePicker
                 } else {
-                    Text("Voice ID").fixedSize()
+                    Text("Voice").fixedSize()
                     HStack(spacing: 6) {
-                        VoiceComboBox(text: $model.voice, choices: model.voiceChoices(for: model.engine), owner: model.engine.rawValue)
+                        // Shows voices by name (0.9.0); what's typed may be a name or an ID, and
+                        // the model keeps the ID.
+                        VoiceComboBox(text: voiceText,
+                                      choices: model.voiceChoices(for: model.engine).map { model.displayVoice($0, for: model.engine) },
+                                      owner: model.engine.rawValue)
                             // Fixed: the width it had at the window's old minimum size. A wider
                             // window widens the gap before Mute, not the field.
                             .frame(width: 313)
@@ -159,12 +163,21 @@ struct ContentView: View {
         .padding(.vertical, 12)
     }
 
+    /// The Voice field's text: the chosen voice's name (or its ID); typing a name or an ID sets it.
+    private var voiceText: Binding<String> {
+        Binding(get: { model.displayVoice(model.voice, for: model.engine) },
+                set: { model.voice = model.resolveVoice($0, for: model.engine) })
+    }
+
     private var voiceHelp: String {
-        let base = "The voice \(model.engine.label) speaks with. Default: \(model.engine.defaultVoice). Pick one from the list or type an ID; add more in Settings ▸ Voices."
-        switch model.engine {
-        case .doubao: return base + "\n\n" + Doubao3Engine.voiceHint
-        case .cloud: return base + "\n\n" + Doubao3Engine.legacyHint
-        default: return base
+        let engine = model.engine
+        let base = "The voice \(engine.label) speaks with. Default: \(model.voiceWithID(engine.defaultVoice, for: engine)). Pick one from the list, or paste a voice ID; add and name voices in Settings ▸ Voices."
+        let current = model.voiceName(model.voice, for: engine) != nil ? "\n\nVoice ID in use: \(model.voice)" : ""
+        switch engine {
+        case .doubao: return base + current + "\n\n" + Doubao3Engine.voiceHint
+        case .cloud: return base + current + "\n\n" + Doubao3Engine.legacyHint
+        case .elevenlabs: return base + current + "\n\nUse a voice from your own ElevenLabs account (My Voices). Free accounts can't use Voice Library voices through the API. The model is chosen in Settings ▸ TTS API Providers."
+        default: return base + current
         }
     }
 
@@ -174,7 +187,7 @@ struct ContentView: View {
         }
         .buttonStyle(.borderless)
         .fixedSize()
-        .accessibilityLabel("About Voice ID")
+        .accessibilityLabel("About Voice")
         .help("What a voice ID is, and this provider's default.")
         .popover(isPresented: $model.showVoiceHelp, arrowEdge: .top) {
             Text(voiceHelp)
@@ -366,6 +379,7 @@ struct ContentView: View {
 }
 
 struct HistoryRow: View {
+    @EnvironmentObject private var model: BoomModel
     let line: SpokenLine
 
     var body: some View {
@@ -385,7 +399,9 @@ struct HistoryRow: View {
                 Text("·").foregroundStyle(.tertiary)
                 Text(line.engine.label).foregroundStyle(.secondary)
                 Text("·").foregroundStyle(.tertiary)
-                Text(line.voice).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Text(model.displayVoice(line.voice, for: line.engine)).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .help(line.voice)
                 if line.fromCLI {
                     Text("boom")
                         .font(.caption2.weight(.medium))
@@ -623,9 +639,9 @@ struct VoiceComboBox: NSViewRepresentable {
         box.numberOfVisibleItems = 10
         box.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize(for: .regular) - 1, weight: .regular)
         box.delegate = context.coordinator
-        box.setAccessibilityLabel("Voice ID")
-        box.toolTip = "Type a voice ID or pick one from the list. Add voices to the list in Settings ▸ Voices."
-        box.placeholderString = "Pick or type a voice ID"
+        box.setAccessibilityLabel("Voice")
+        box.toolTip = "Pick a voice, or paste a voice ID. Add and name voices in Settings ▸ Voices."
+        box.placeholderString = "Pick a voice or paste an ID"
         update(box)
         return box
     }

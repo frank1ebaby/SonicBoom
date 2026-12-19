@@ -12,6 +12,8 @@
 - [What happens if a cloud voice fails?](#what-happens-if-a-cloud-voice-fails)
 - [The macOS voice skips Chinese (or another language).](#the-macos-voice-skips-chinese-or-another-language)
 - [Why are there two Doubao engines?](#why-are-there-two-doubao-engines)
+- [How do I use ElevenLabs?](#how-do-i-use-elevenlabs)
+- [How do I name my voices?](#how-do-i-name-my-voices)
 - [Can I keep my keys in `~/.zshrc` instead?](#can-i-keep-my-keys-in-zshrc-instead)
 - [Why does macOS ask for my password after an update?](#why-does-macos-ask-for-my-password-after-an-update)
 
@@ -93,7 +95,7 @@ Access** to get the old window, then search for **Sonic Boom** to see the saved 
 
 ### What happens if a cloud voice fails?
 
-If DeepSeek or Doubao fails, or goes quiet for 5 seconds, the message is spoken with the macOS
+If a cloud voice fails, or goes quiet for 5 seconds, the message is spoken with the macOS
 voice instead, so nothing is lost. The window says so in orange, and Recent shows why the cloud
 voice didn't work.
 
@@ -107,9 +109,31 @@ Voice menu with the macOS built-in voice selected. More voices can be added in *
 ### Why are there two Doubao engines?
 
 Volcengine's 3.0 voices and its older 2.0 and 1.0 voices use different APIs, and their voice IDs
-don't mix. **Doubao cloud** only supports 3.0 voices. To use the legacy 2.0 and 1.0 voices, switch
-the engine to **Doubao cloud (2.0)**. One Doubao API key works for both, and each engine keeps its
+don't mix. **Doubao** only supports 3.0 voices. To use the legacy 2.0 and 1.0 voices, switch
+the engine to **Doubao (2.0)**. One Doubao API key works for both, and each engine keeps its
 own voice list in Settings ▸ Voices.
+
+### How do I use ElevenLabs?
+
+1. Create an API key in your ElevenLabs account (**Developers ▸ API Keys**), with access to Text
+   to Speech and Voices.
+2. Paste it in **Settings ▸ TTS API Providers ▸ ElevenLabs**, click **Save**, then **Test**.
+3. Pick **ElevenLabs** in the window. The default voice is **Bella**.
+
+Choose the model in the same Settings block: **Flash v2.5** is the fastest and costs half as
+much; **Multilingual v2** sounds richer. Both work with the same voices.
+
+To use another voice, copy its voice ID from ElevenLabs (**My Voices**) and add it in **Settings
+▸ Voices**; Sonic Boom gets its name from ElevenLabs. On the free plan, voices from the Voice
+Library can't be used through the API, so use your own voices, and the monthly character quota is
+small: keep messages short.
+
+### How do I name my voices?
+
+Voices show by name instead of ID: built-in ones already have names (Bella, Stella, Tide, 团子
+Tuanzi, Vivi). In **Settings ▸ Voices**, type a name when you add a voice, or click a saved voice's
+name to change it. ElevenLabs voices are named for you. Names work in `boom --tone` too:
+`boom --tts elevenlabs --tone Bella "Hello"`.
 
 ### Can I keep my keys in `~/.zshrc` instead?
 
@@ -117,6 +141,7 @@ Yes. Add these, then reopen Sonic Boom:
 
 ```bash
 export DEEPSEEK_API_KEY="…"
+export ELEVENLABS_API_KEY="…"
 export DOUBAO_API_KEY="…"
 export DOUBAO_RESOURCE_ID="seed-tts-2.0"   # optional
 ```
@@ -148,7 +173,7 @@ your password and click **Always Allow** ("Allow" alone asks again at every laun
 ```bash
 boom "Hello"                       # speak
 echo "Hello" | boom                # speak what's piped in
-boom --tts deepseek --tone tide "Hello"   # pick the engine and voice
+boom --tts deepseek --tone Tide "Hello"   # pick the engine and voice (by name or ID)
 boom --status                      # engine, voice, mute, where each key comes from
 boom --mute | --unmute | --stop
 boom --help                        # everything else
@@ -205,8 +230,9 @@ Settings and saved keys are kept. **Settings ▸ Updates** shows what's new in t
 
 ### What leaves my Mac?
 
-- With a cloud voice, the text you speak goes to that provider (DeepSeek, or Volcengine for
-  Doubao), so anything an agent reads out is sent too. The macOS voice stays on your Mac.
+- With a cloud voice, the text you speak goes to that provider (DeepSeek, ElevenLabs, or
+  Volcengine for Doubao), so anything an agent reads out is sent too. Adding an ElevenLabs voice
+  asks ElevenLabs for its name. The macOS voice stays on your Mac.
 - The daily update check is one request to GitHub, with nothing about you in it.
 - Nothing else.
 

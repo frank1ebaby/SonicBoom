@@ -17,14 +17,14 @@ enum BoomCLI {
       boom                 interactive: each line you type is spoken (Ctrl-D to quit)
 
     Options:
-      --tts <engine>   doubao (Doubao cloud, 3.0 voices) · cloud (Doubao cloud (2.0),
-                       2.0 and 1.0 voices) · deepseek (DeepSeek cloud) · say (macOS
-                       built-in voice)
+      --tts <engine>   doubao (Doubao, 3.0 voices) · cloud (Doubao (2.0),
+                       2.0 and 1.0 voices) · deepseek (DeepSeek) · elevenlabs
+                       (ElevenLabs) · say (macOS built-in voice)
                        Default: BOOM_TTS, else the engine chosen in the app window.
-      --tone <id>      voice id: a 3.0 voice for doubao
-                       (e.g. multi_female_tuanzi_v3_uranus_bigtts), a 2.0 or 1.0 voice
-                       for cloud (e.g. zh_female_vv_uranus_bigtts), stella/tide for deepseek,
-                       a macOS voice name for say. --voice is the same option.
+      --tone <voice>   a voice ID, or the name of a voice in Settings ▸ Voices
+                       (e.g. Bella): a 3.0 voice for doubao, a 2.0 or 1.0 voice for
+                       cloud, stella/tide for deepseek, an ElevenLabs voice ID for
+                       elevenlabs, a macOS voice name for say. --voice is the same option.
                        Default: BOOM_TONE, else the voice set in the app window.
       --mute           mute Sonic Boom (stops the current line)
       --unmute         unmute Sonic Boom
@@ -94,7 +94,7 @@ enum BoomCLI {
             i += 1
         }
         if let engine = options.engine, EngineKind(rawValue: engine) == nil {
-            throw ParseError.message("unknown engine '\(engine)' (doubao, cloud, deepseek, say)")
+            throw ParseError.message("unknown engine '\(engine)' (doubao, cloud, deepseek, elevenlabs, say)")
         }
         if options.update && (options.command != .speak || !options.words.isEmpty || options.dryRun) {
             throw ParseError.message("--update takes no text and no other command")
@@ -181,7 +181,11 @@ enum BoomCLI {
             print("version: \(appVersion() ?? "unknown")")
             if let latest = reply.update { print("update: \(latest) available (boom --update)") }
             print("engine: \(reply.engine ?? "?")")
-            print("voice:  \(reply.voice.flatMap { $0.isEmpty ? nil : $0 } ?? "(default)")")
+            let names = reply.voiceNames ?? [:]
+            func shown(_ id: String, _ engine: String?) -> String {
+                engine.flatMap { names[$0]?[id] }.map { "\($0) (\(id))" } ?? id
+            }
+            print("voice:  \(reply.voice.flatMap { $0.isEmpty ? nil : shown($0, reply.engine) } ?? "(default)")")
             print("muted:  \(reply.muted == true ? "yes" : "no")")
             print("compact: \(reply.compact == true ? "yes (pinned on top)" : "no")")
             for engine in Credentials.cloudEngines {
@@ -190,7 +194,10 @@ enum BoomCLI {
             }
             for engine in Credentials.cloudEngines {
                 let saved = reply.savedVoices?[engine.rawValue] ?? []
-                print("\(engine.rawValue) voices: \(saved.isEmpty ? "(none saved)" : saved.joined(separator: ", "))")
+                print("\(engine.rawValue) voices: \(saved.isEmpty ? "(none saved)" : saved.map { shown($0, engine.rawValue) }.joined(separator: ", "))")
+            }
+            if let model = reply.elevenLabsModel.flatMap(ElevenLabsModel.init(rawValue:)) {
+                print("elevenlabs model: \(model.label) (\(model.rawValue))")
             }
         case .mute, .unmute, .stop:
             break

@@ -38,7 +38,7 @@ struct DoubaoEngine: PCMEngine {
 
     /// Shown when 2.0 rejects a voice. Volcengine answers an unknown voice, or a 3.0 one, with the
     /// generic code 55000000, so it's a likely cause rather than a certainty (0.8.0).
-    static let voiceHint = "The voice ID may not be one Doubao cloud (2.0) can use: it takes 2.0 and 1.0 voices; for 3.0 voices, switch the engine to Doubao cloud."
+    static let voiceHint = "The voice ID may not be one Doubao (2.0) can use: it takes 2.0 and 1.0 voices; for 3.0 voices, switch the engine to Doubao."
 
     /// A refused handshake: URLSession only reports -1011, so explain the HTTP status (0.8.0).
     static func handshakeError(status: Int) -> SpeechError {

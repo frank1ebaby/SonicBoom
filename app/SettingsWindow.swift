@@ -23,6 +23,7 @@ final class KeyDrafts: ObservableObject {
     @Published var doubaoAPIKey = ""
     @Published var doubaoResourceID = ""
     @Published var deepSeekAPIKey = ""
+    @Published var elevenLabsAPIKey = ""
 }
 
 /// The Settings tabs.
@@ -68,7 +69,7 @@ struct ProvidersSettings: View {
             } header: {
                 header("Doubao (Volcengine)", .cloud)
             } footer: {
-                Text("Use an API key from the Volcengine console. One key works for both Doubao cloud and Doubao cloud (2.0); the resource ID is used by 2.0 only.")
+                Text("Use an API key from the Volcengine console. One key works for both Doubao and Doubao (2.0); the resource ID is used by 2.0 only.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -81,10 +82,28 @@ struct ProvidersSettings: View {
             }
 
             Section {
+                keyField("API key", "ElevenLabs API key", Credentials.elevenLabsAPIKey, $drafts.elevenLabsAPIKey)
+                row("Model") {
+                    Picker("ElevenLabs model", selection: $model.elevenLabsModel) {
+                        ForEach(ElevenLabsModel.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                actions(.elevenlabs, tests: [("Test", .elevenlabs)], save: saveElevenLabs)
+            } header: {
+                header("ElevenLabs", .elevenlabs)
+            } footer: {
+                Text("Use an API key from your ElevenLabs account (Developers ▸ API Keys). \(model.elevenLabsModel.label): \(model.elevenLabsModel.note.lowercased()). Free accounts can only use their own voices through the API, not Voice Library voices.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Section {
                 Text("""
                 export DOUBAO_API_KEY="…"
                 export DOUBAO_RESOURCE_ID="…"
                 export DEEPSEEK_API_KEY="…"
+                export ELEVENLABS_API_KEY="…"
                 """)
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
@@ -203,6 +222,21 @@ struct ProvidersSettings: View {
         }
     }
 
+    private func saveElevenLabs() {
+        let values = [Credentials.elevenLabsAPIKey: drafts.elevenLabsAPIKey]
+        guard Credentials.isComplete(.elevenlabs, in: values) else {
+            model.showKeyMessage(.elevenlabs, "Enter the ElevenLabs API key.", isError: true)
+            return
+        }
+        Task {
+            await model.saveKeys(.elevenlabs, values)
+            if model.keySource(.elevenlabs) == .saved {
+                drafts.elevenLabsAPIKey = ""
+                await model.nameUnnamedElevenLabsVoices()
+            }
+        }
+    }
+
     private func saveDeepSeek() {
         let values = [Credentials.deepSeekAPIKey: drafts.deepSeekAPIKey]
         guard Credentials.isComplete(.deepseek, in: values) else {
@@ -224,10 +258,21 @@ final class VoiceDrafts: ObservableObject {
     static let shared = VoiceDrafts()
     @Published var text: [String: String] = [:]
     @Published var message: [String: String] = [:]
+    /// The optional name typed for a new voice, per engine (0.9.0).
+    @Published var newName: [String: String] = [:]
+    /// A rename that was refused (a name already in use), by "engine/id", so the field keeps it.
+    @Published var names: [String: String] = [:]
+    /// Engines whose Add is looking up a voice.
+    @Published var adding: Set<String> = []
 
     func binding(_ engine: EngineKind) -> Binding<String> {
         Binding(get: { self.text[engine.rawValue] ?? "" },
                 set: { self.text[engine.rawValue] = $0; self.message[engine.rawValue] = nil })
+    }
+
+    func nameBinding(_ engine: EngineKind) -> Binding<String> {
+        Binding(get: { self.newName[engine.rawValue] ?? "" },
+                set: { self.newName[engine.rawValue] = $0; self.message[engine.rawValue] = nil })
     }
 }
 
@@ -242,9 +287,7 @@ struct VoicesSettings: View {
                 Section {
                     ForEach(engine.builtInVoices, id: \.self) { id in
                         HStack {
-                            Text(id)
-                                .font(.system(.body, design: .monospaced))
-                                .textSelection(.enabled)
+                            nameAndID(model.voiceName(id, for: engine), id)
                             Spacer()
                             Text("Built-in")
                                 .font(.caption)
@@ -255,7 +298,7 @@ struct VoicesSettings: View {
                                 .help("Comes with Sonic Boom and can't be removed.")
                         }
                         .accessibilityElement(children: .combine)
-                        .accessibilityLabel("\(id), built-in \(engine.label) voice")
+                        .accessibilityLabel("\(model.voiceWithID(id, for: engine)), built-in \(engine.label) voice")
                     }
                     // Add comes before the saved voices, and a long list scrolls in place, so the
                     // field and its messages stay on screen however many voices are saved (0.8.0).
@@ -263,12 +306,12 @@ struct VoicesSettings: View {
                     let saved = model.savedVoices(for: engine)
                     if saved.count > Self.rowsBeforeScrolling {
                         ScrollView {
-                            VStack(spacing: 6) {
+                            VStack(spacing: 8) {
                                 ForEach(saved, id: \.self) { savedRow($0, engine) }
                             }
                             .padding(.trailing, 12)
                         }
-                        .frame(height: 190)
+                        .frame(height: 220)
                         .accessibilityLabel("Saved \(engine.label) voices, \(saved.count)")
                     } else {
                         ForEach(saved, id: \.self) { savedRow($0, engine) }
@@ -282,8 +325,9 @@ struct VoicesSettings: View {
                                 .font(.caption).foregroundStyle(.orange)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        Text("Every voice here is offered in the window's Voice ID list. Built-in voices can't be removed.")
+                        Text(footer(engine))
                             .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -292,28 +336,73 @@ struct VoicesSettings: View {
         // A fixed height that scrolls, rather than one that grows with the lists and can run off
         // the screen (0.8.0).
         .frame(width: 540, height: 620)
+        .task { await model.nameUnnamedElevenLabsVoices() }
     }
 
     /// Past this many saved voices, the list scrolls inside its section.
     static let rowsBeforeScrolling = 6
 
-    private func savedRow(_ id: String, _ engine: EngineKind) -> some View {
-        HStack {
+    /// A voice's name, with its ID small underneath (selectable, for copying); just the ID when it
+    /// has no name.
+    private func nameAndID(_ name: String?, _ id: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            if let name { Text(name) }
             Text(id)
-                .font(.system(.body, design: .monospaced))
+                .font(.system(name == nil ? .body : .caption, design: .monospaced))
+                .foregroundStyle(name == nil ? Color.primary : Color.secondary)
                 .textSelection(.enabled)
+        }
+    }
+
+    /// A saved voice: its name (editable), its ID, and Remove.
+    private func savedRow(_ id: String, _ engine: EngineKind) -> some View {
+        let key = engine.rawValue + "/" + id
+        let name = Binding<String>(
+            get: { drafts.names[key] ?? model.voiceName(id, for: engine) ?? "" },
+            set: { typed in
+                if let refusal = model.renameVoice(id, to: typed, for: engine) {
+                    drafts.names[key] = typed
+                    drafts.message[engine.rawValue] = refusal
+                } else {
+                    drafts.names[key] = nil
+                    drafts.message[engine.rawValue] = nil
+                }
+            })
+        return HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                TextField("Name for \(id)", text: name, prompt: Text("Add a name"))
+                    .labelsHidden()
+                    .textFieldStyle(.plain)
+                    .help("The name shown instead of the ID in the window, Recent and boom --status.")
+                Text(id)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
             Spacer()
-            Button("Remove") { model.removeSavedVoice(id, for: engine) }
-                .accessibilityLabel("Remove \(id) from \(engine.label) voices")
+            Button("Remove") {
+                drafts.names[key] = nil
+                model.removeSavedVoice(id, for: engine)
+            }
+            .accessibilityLabel("Remove \(model.displayVoice(id, for: engine)) from \(engine.label) voices")
         }
     }
 
     private func title(_ engine: EngineKind) -> String {
         switch engine {
-        case .doubao: return "Doubao cloud"
-        case .cloud: return "Doubao cloud (2.0)"
+        case .doubao: return "Doubao"
+        case .cloud: return "Doubao (2.0)"
+        case .elevenlabs: return "ElevenLabs"
         default: return "DeepSeek"
         }
+    }
+
+    private func footer(_ engine: EngineKind) -> String {
+        let common = "Every voice here is offered in the window's Voice list, by name. Built-in voices can't be removed."
+        if engine == .elevenlabs {
+            return "Paste a voice ID from your ElevenLabs account (My Voices); its name comes from ElevenLabs. Free accounts can't use Voice Library voices through the API. " + common
+        }
+        return "Give a voice a name to see it instead of its ID. " + common
     }
 
     private func addRow(_ engine: EngineKind) -> some View {
@@ -325,23 +414,39 @@ struct VoicesSettings: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .onSubmit { add(engine) }
-                Button("Add") { add(engine) }
+                if engine != .elevenlabs {
+                    TextField("Name for the new \(engine.label) voice", text: drafts.nameBinding(engine),
+                              prompt: Text("Name (optional)"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 150)
+                        .onSubmit { add(engine) }
+                }
+                Button(drafts.adding.contains(engine.rawValue) ? "Adding…" : "Add") { add(engine) }
+                    .disabled(drafts.adding.contains(engine.rawValue))
                     .accessibilityLabel("Add \(engine.label) voice")
             }
             if let message = drafts.message[engine.rawValue] {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
     private func add(_ engine: EngineKind) {
         let typed = drafts.text[engine.rawValue] ?? ""
-        if let refusal = model.addSavedVoice(typed, for: engine) {
-            drafts.message[engine.rawValue] = refusal
-        } else {
-            drafts.text[engine.rawValue] = ""
+        let name = drafts.newName[engine.rawValue]
+        drafts.adding.insert(engine.rawValue)
+        Task {
+            let result = await model.addVoice(typed, name: name, for: engine)
+            drafts.adding.remove(engine.rawValue)
+            if result.added {
+                drafts.text[engine.rawValue] = ""
+                drafts.newName[engine.rawValue] = ""
+            }
+            drafts.message[engine.rawValue] = result.message
         }
     }
 }

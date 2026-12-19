@@ -18,10 +18,10 @@ struct Doubao3Engine: PCMEngine {
     var sampleRate = 24000
 
     /// Shown when 3.0 refuses the voice: most likely a 2.0 or 1.0 voice ID.
-    static let voiceHint = "Doubao cloud only supports 3.0 voices. To use the legacy 2.0 and 1.0 voices, switch the engine to Doubao cloud (2.0)."
+    static let voiceHint = "Doubao only supports 3.0 voices. To use the legacy 2.0 and 1.0 voices, switch the engine to Doubao (2.0)."
 
     /// The 2.0 engine's counterpart, shown in its Voice ID "?".
-    static let legacyHint = "Doubao cloud (2.0) supports the legacy 2.0 and 1.0 voices. For 3.0 voices, switch the engine to Doubao cloud."
+    static let legacyHint = "Doubao (2.0) supports the legacy 2.0 and 1.0 voices. For 3.0 voices, switch the engine to Doubao."
 
     /// Error codes that mean "this voice can't be used here". A 2.0 voice, or an unknown one, gets
     /// "forbidden" (checked 2026-12-20: "resource ID is mismatched with speaker related resource");
