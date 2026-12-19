@@ -24,6 +24,10 @@ struct BoomReply: Codable, Equatable {
     var compact: Bool?
     /// Voice IDs saved in Settings ▸ Voices, per cloud engine (0.4.0).
     var savedVoices: [String: [String]]?
+    /// Voice names per cloud engine, by ID: built-in and saved (0.9.0).
+    var voiceNames: [String: [String: String]]?
+    /// The ElevenLabs model chosen in Settings (0.9.0).
+    var elevenLabsModel: String?
     /// A newer Sonic Boom release (0.5.1). Always set on a status reply while one is available; on
     /// other replies only once per version, so `boom` announces it once.
     var update: String?

@@ -4,7 +4,20 @@ What's new in each version of Sonic Boom, newest first. Downloads are on the
 [Releases](https://github.com/frank1ebaby/SonicBoom/releases) page; Sonic Boom shows the same notes
 in **Settings ▸ Updates**.
 
-## 0.8.0
+## 0.9.0
+
+### What's New
+
+- **ElevenLabs**: a new engine, **ElevenLabs** (`boom --tts elevenlabs`), with your own
+  ElevenLabs API key; the free tier works. Pick **Flash v2.5** (fastest, half the price) or
+  **Multilingual v2** in Settings. Default voice: Bella.
+- **Voices have names.** The window, Recent, Settings and `boom --status` show "Bella" or "Vivi"
+  instead of long voice IDs. Name your saved voices in **Settings ▸ Voices**; ElevenLabs voices
+  are named for you. `boom --tone` takes a name too.
+- Shorter engine names: **Doubao**, **Doubao (2.0)**, **DeepSeek** and **ElevenLabs** (no more
+  "cloud"). `boom --tts` names are unchanged.
+
+## 0.8.0 (2026-12-20)
 
 ### What's New
 

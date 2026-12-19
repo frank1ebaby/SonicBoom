@@ -23,15 +23,16 @@ enum Credentials {
     static let doubaoAPIKey = "DOUBAO_API_KEY"
     static let doubaoResourceID = "DOUBAO_RESOURCE_ID"
     static let deepSeekAPIKey = "DEEPSEEK_API_KEY"
+    static let elevenLabsAPIKey = "ELEVENLABS_API_KEY"
 
     /// Every variable the app reads from the user's shell; the rest of ~/.zshrc's environment is
     /// dropped as it is read (security checklist 1.3). PATH (not a secret) tells Settings whether
     /// ~/.local/bin, where the boom command goes, is on it (0.7.0).
-    static let shellVariables: Set<String> = [doubaoAPIKey, doubaoResourceID, deepSeekAPIKey,
+    static let shellVariables: Set<String> = [doubaoAPIKey, doubaoResourceID, deepSeekAPIKey, elevenLabsAPIKey,
                                               Updates.offVariable, "PATH"]
 
     /// The engines that need a key. Both Doubao engines read the same key (0.8.0).
-    static let cloudEngines: [EngineKind] = [.doubao, .cloud, .deepseek]
+    static let cloudEngines: [EngineKind] = [.doubao, .cloud, .deepseek, .elevenlabs]
 
     /// Every variable that belongs to `engine`, including optional ones.
     static func names(_ engine: EngineKind) -> [String] {
@@ -39,6 +40,7 @@ enum Credentials {
         case .doubao: return [doubaoAPIKey]
         case .cloud: return [doubaoAPIKey, doubaoResourceID]
         case .deepseek: return [deepSeekAPIKey]
+        case .elevenlabs: return [elevenLabsAPIKey]
         case .say: return []
         }
     }
@@ -59,6 +61,7 @@ enum Credentials {
         switch engine {
         case .doubao, .cloud: return value(doubaoAPIKey, in: values) != nil
         case .deepseek: return value(deepSeekAPIKey, in: values) != nil
+        case .elevenlabs: return value(elevenLabsAPIKey, in: values) != nil
         case .say: return true
         }
     }

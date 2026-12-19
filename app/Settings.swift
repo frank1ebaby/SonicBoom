@@ -11,6 +11,10 @@ struct Settings: Codable, Equatable, Sendable {
     var voices: [String: String] = [:]
     /// Voice IDs saved in Settings ▸ Voices, per cloud engine, in the order they were added (0.4.0).
     var savedVoices: [String: [String]] = [:]
+    /// Names for saved voices, per engine, by voice ID (0.9.0). Not secret; IDs are what's sent.
+    var voiceNames: [String: [String: String]] = [:]
+    /// The ElevenLabs model chosen in Settings (0.9.0).
+    var elevenLabsModel: String = ElevenLabsModel.standard.rawValue
     var muted = false
     /// Compact and Pin: just the text box, pinned above other apps, on every Space and over
     /// full-screen apps.
@@ -31,6 +35,8 @@ struct Settings: Codable, Equatable, Sendable {
         engine = try c.decodeIfPresent(String.self, forKey: .engine) ?? engine
         voices = try c.decodeIfPresent([String: String].self, forKey: .voices) ?? voices
         savedVoices = try c.decodeIfPresent([String: [String]].self, forKey: .savedVoices) ?? savedVoices
+        voiceNames = try c.decodeIfPresent([String: [String: String]].self, forKey: .voiceNames) ?? voiceNames
+        elevenLabsModel = try c.decodeIfPresent(String.self, forKey: .elevenLabsModel) ?? elevenLabsModel
         muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? muted
         windowFrame = try c.decodeIfPresent(String.self, forKey: .windowFrame)
         compactFrame = try c.decodeIfPresent(String.self, forKey: .compactFrame)
@@ -43,6 +49,40 @@ struct Settings: Codable, Equatable, Sendable {
     }
 
     private enum LegacyKeys: String, CodingKey { case keepOnTop }
+}
+
+/// Names shown for voices instead of their IDs (0.9.0): built-in ones from the code, saved ones
+/// from settings.json (typed in Settings, or looked up from ElevenLabs).
+enum VoiceNames {
+    static let maxLength = 40
+
+    /// A name as stored: trimmed, single-line, capped; nil when blank.
+    static func cleaned(_ name: String) -> String? {
+        let flat = name.components(separatedBy: .newlines).joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return flat.isEmpty ? nil : String(flat.prefix(maxLength))
+    }
+
+    /// Names for known engines' saved voices only; blank names dropped.
+    static func cleaned(_ names: [String: [String: String]], saved: [String: [String]]) -> [String: [String: String]] {
+        names.reduce(into: [:]) { result, entry in
+            guard EngineKind(rawValue: entry.key) != nil else { return }
+            let ids = Set(saved[entry.key] ?? [])
+            let kept = entry.value.reduce(into: [String: String]()) { r, pair in
+                if ids.contains(pair.key), let name = cleaned(pair.value) { r[pair.key] = name }
+            }
+            if !kept.isEmpty { result[entry.key] = kept }
+        }
+    }
+
+    /// The ID a typed voice stands for: an ID as is, or the ID of the one voice with that name
+    /// (ignoring case). `named` maps ID to name.
+    static func resolve(_ typed: String, named: [String: String]) -> String {
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if named[text] != nil { return text }
+        let matches = named.filter { $0.value.compare(text, options: .caseInsensitive) == .orderedSame }
+        return matches.count == 1 ? matches.first!.key : text
+    }
 }
 
 /// Rules for the saved voice lists (Settings ▸ Voices) and the voice in use.

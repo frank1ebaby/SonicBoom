@@ -163,6 +163,10 @@ final class BoomModel: ObservableObject {
         store.update { settings in
             settings.voices = SavedVoices.cleanedInUse(settings.voices)
             settings.savedVoices = SavedVoices.cleaned(settings.savedVoices)
+            settings.voiceNames = VoiceNames.cleaned(settings.voiceNames, saved: settings.savedVoices)
+            if ElevenLabsModel(rawValue: settings.elevenLabsModel) == nil {
+                settings.elevenLabsModel = ElevenLabsModel.standard.rawValue
+            }
             if EngineKind(rawValue: settings.engine) == nil { settings.engine = EngineKind.say.rawValue }
         }
         let saved = store.settings
@@ -171,6 +175,8 @@ final class BoomModel: ObservableObject {
         engine = initial
         voice = saved.voices[initial.rawValue] ?? initial.defaultVoice
         savedVoices = saved.savedVoices
+        voiceNames = saved.voiceNames
+        elevenLabsModel = ElevenLabsModel(rawValue: saved.elevenLabsModel) ?? .standard
         muted = saved.muted
         compact = saved.compact
         checkForUpdates = saved.checkForUpdates
@@ -221,18 +227,123 @@ final class BoomModel: ObservableObject {
     /// What the window's Voice ID list offers: the built-in voices, then the saved ones.
     func voiceChoices(for engine: EngineKind) -> [String] { engine.builtInVoices + savedVoices(for: engine) }
 
-    /// Adds `id` to the engine's list; returns why it can't, or nil when saved.
-    func addSavedVoice(_ id: String, for engine: EngineKind) -> String? {
-        switch SavedVoices.adding(id, for: engine, to: savedVoices(for: engine)) {
-        case .failure(let error): return error.message
-        case .success(let list):
-            setSavedVoices(list, for: engine)
-            return nil
+    func removeSavedVoice(_ id: String, for engine: EngineKind) {
+        setSavedVoices(savedVoices(for: engine).filter { $0 != id }, for: engine)
+        setVoiceName(nil, for: id, engine: engine)
+    }
+
+    // MARK: Voice names (0.9.0)
+
+    /// Names of saved voices, per engine raw value, by ID.
+    @Published private(set) var voiceNames: [String: [String: String]]
+
+    /// Every named voice of `engine`: built-in names, then saved ones.
+    func namedVoices(for engine: EngineKind) -> [String: String] {
+        engine.builtInNames.merging(voiceNames[engine.rawValue] ?? [:]) { builtIn, _ in builtIn }
+    }
+
+    /// The name shown for a voice, if it has one.
+    func voiceName(_ id: String, for engine: EngineKind) -> String? { namedVoices(for: engine)[id] }
+
+    /// The name, or the ID when it has none.
+    func displayVoice(_ id: String, for engine: EngineKind) -> String { voiceName(id, for: engine) ?? id }
+
+    /// "Bella (hpp4…)", for places that show both.
+    func voiceWithID(_ id: String, for engine: EngineKind) -> String {
+        voiceName(id, for: engine).map { "\($0) (\(id))" } ?? id
+    }
+
+    /// The ID a typed voice stands for (an ID, or a voice's name).
+    func resolveVoice(_ typed: String, for engine: EngineKind) -> String {
+        VoiceNames.resolve(typed, named: namedVoices(for: engine))
+    }
+
+    /// Names a saved voice; nil or blank removes the name. Returns why it can't, or nil.
+    @discardableResult
+    func renameVoice(_ id: String, to name: String?, for engine: EngineKind) -> String? {
+        guard savedVoices(for: engine).contains(id) else { return nil }
+        let cleaned = name.flatMap(VoiceNames.cleaned)
+        if let cleaned, namedVoices(for: engine).contains(where: {
+            $0.key != id && $0.value.compare(cleaned, options: .caseInsensitive) == .orderedSame
+        }) {
+            return "Another \(engine.provider) voice is already called \(cleaned)."
+        }
+        setVoiceName(cleaned, for: id, engine: engine)
+        return nil
+    }
+
+    private func setVoiceName(_ name: String?, for id: String, engine: EngineKind) {
+        var names = voiceNames[engine.rawValue] ?? [:]
+        names[id] = name
+        voiceNames[engine.rawValue] = names.isEmpty ? nil : names
+        store.update { [names] in $0.voiceNames[engine.rawValue] = names.isEmpty ? nil : names }
+    }
+
+    /// A name for a looked-up voice that doesn't clash with another voice's ("Sarah 2").
+    private func uniqueName(_ name: String, for id: String, engine: EngineKind) -> String {
+        let taken = Set(namedVoices(for: engine).filter { $0.key != id }.values.map { $0.lowercased() })
+        var candidate = name
+        var n = 2
+        while taken.contains(candidate.lowercased()) { candidate = "\(name) \(n)"; n += 1 }
+        return candidate
+    }
+
+    /// Adds a voice with an optional name. For ElevenLabs the name is looked up (which also
+    /// checks the ID); with no key yet, the voice is saved unnamed. Returns a refusal or a note.
+    func addVoice(_ typed: String, name: String?, for engine: EngineKind) async -> (added: Bool, message: String?) {
+        let id = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Checked first, so nothing is looked up for an ID that can't be added anyway.
+        if case .failure(let error) = SavedVoices.adding(id, for: engine, to: savedVoices(for: engine)) {
+            return (false, error.message)
+        }
+        if let name = name.flatMap(VoiceNames.cleaned),
+           namedVoices(for: engine).values.contains(where: { $0.compare(name, options: .caseInsensitive) == .orderedSame }) {
+            return (false, "Another \(engine.provider) voice is already called \(name).")
+        }
+        var lookedUp: String?
+        var note: String?
+        if engine == .elevenlabs, name.flatMap(VoiceNames.cleaned) == nil {
+            if let key = Credentials.value(Credentials.elevenLabsAPIKey, in: controller.environment) {
+                switch await ElevenLabsVoices.lookup(id, apiKey: key) {
+                case .success(let found): lookedUp = found
+                case .failure(.notFound): return (false, ElevenLabsVoices.LookupError.notFound.message)
+                case .failure(let error): note = "Saved without a name: \(error.message)"
+                }
+            } else {
+                note = "Saved without a name. Add your ElevenLabs key, and it's named from ElevenLabs."
+            }
+        }
+        // The list may have changed while looking up.
+        guard case .success(let list) = SavedVoices.adding(id, for: engine, to: savedVoices(for: engine)) else {
+            return (false, SavedVoices.AddError.duplicate.message)
+        }
+        setSavedVoices(list, for: engine)
+        if let given = name.flatMap(VoiceNames.cleaned) {
+            setVoiceName(given, for: id, engine: engine)
+        } else if let lookedUp {
+            setVoiceName(uniqueName(lookedUp, for: id, engine: engine), for: id, engine: engine)
+        }
+        return (true, note)
+    }
+
+    /// Names saved ElevenLabs voices that have none yet (added before a key was set).
+    func nameUnnamedElevenLabsVoices() async {
+        guard let key = Credentials.value(Credentials.elevenLabsAPIKey, in: controller.environment) else { return }
+        for id in savedVoices(for: .elevenlabs) where voiceName(id, for: .elevenlabs) == nil {
+            if case .success(let found?) = await ElevenLabsVoices.lookup(id, apiKey: key),
+               voiceName(id, for: .elevenlabs) == nil {
+                setVoiceName(uniqueName(found, for: id, engine: .elevenlabs), for: id, engine: .elevenlabs)
+            }
         }
     }
 
-    func removeSavedVoice(_ id: String, for engine: EngineKind) {
-        setSavedVoices(savedVoices(for: engine).filter { $0 != id }, for: engine)
+    // MARK: ElevenLabs model (0.9.0)
+
+    @Published var elevenLabsModel: ElevenLabsModel {
+        didSet {
+            store.update { [elevenLabsModel] in $0.elevenLabsModel = elevenLabsModel.rawValue }
+            refreshKeys()
+        }
     }
 
     private func setSavedVoices(_ list: [String], for engine: EngineKind) {
@@ -388,7 +499,9 @@ final class BoomModel: ObservableObject {
     }
 
     private func refreshKeys() {
-        controller.environment = Credentials.merge(saved: savedKeys, shell: shellEnvironment)
+        var environment = Credentials.merge(saved: savedKeys, shell: shellEnvironment)
+        environment[EngineFactory.elevenLabsModelKey] = elevenLabsModel.rawValue
+        controller.environment = environment
         var sources: [EngineKind: KeySource] = [:]
         for engine in Credentials.cloudEngines {
             sources[engine] = Credentials.source(engine, saved: savedKeys, shell: shellEnvironment)
@@ -464,7 +577,9 @@ final class BoomModel: ObservableObject {
         case .speak:
             await waitUntilReady()
             let engine = request.engine.flatMap(EngineKind.init(rawValue:)) ?? self.engine
-            let voice = request.voice ?? (engine == self.engine ? self.voice : savedVoice(for: engine))
+            // `--tone` takes an ID or a voice's name (0.9.0).
+            let voice = request.voice.map { resolveVoice($0, for: engine) }
+                ?? (engine == self.engine ? self.voice : savedVoice(for: engine))
             let result = speak(request.text ?? "", engine: engine, voice: voice, fromCLI: true)
             return BoomReply(ok: true, result: result, update: updateForReply(status: false))
         case .mute, .unmute:
@@ -477,8 +592,11 @@ final class BoomModel: ObservableObject {
             await waitUntilReady()   // key sources are known once the launch read is done
             var keys: [String: String] = [:]
             for engine in Credentials.cloudEngines { keys[engine.rawValue] = keySource(engine).rawValue }
+            var names: [String: [String: String]] = [:]
+            for engine in Credentials.cloudEngines { names[engine.rawValue] = namedVoices(for: engine) }
             return BoomReply(ok: true, muted: muted, engine: engine.rawValue, voice: voice, keys: keys,
-                             compact: compact, savedVoices: savedVoices, update: updateForReply(status: true))
+                             compact: compact, savedVoices: savedVoices, voiceNames: names,
+                             elevenLabsModel: elevenLabsModel.rawValue, update: updateForReply(status: true))
         }
     }
 
@@ -516,7 +634,7 @@ final class BoomModel: ObservableObject {
             line.tooLong = TextCleaner.clean(text).count > SpeechController.maxCharacters
             lines.insert(line, at: 0)
             if lines.count > BoomModel.historyLimit { lines.removeLast(lines.count - BoomModel.historyLimit) }
-            // Without a key the macOS voice speaks at once: say so rather than "via Doubao cloud".
+            // Without a key the macOS voice speaks at once: say so rather than "via Doubao".
             if engine != .say, keySource(engine) == .none {
                 setStatus("Speaking via the macOS built-in voice: no \(engine.label) key yet.")
             } else {

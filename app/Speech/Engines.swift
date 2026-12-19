@@ -6,15 +6,17 @@ import Foundation
 enum EngineKind: String, CaseIterable, Identifiable, Sendable {
     /// `doubao` is Doubao Seed-TTS 3.0 (0.8.0); `cloud` is the older Doubao 2.0 engine, which keeps
     /// its id so existing settings, `boom --tts cloud` and BOOM_TTS=cloud keep meaning 2.0.
-    case doubao, cloud, deepseek, say
+    /// `elevenlabs` came in 0.9.0.
+    case doubao, cloud, deepseek, elevenlabs, say
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .doubao: return "Doubao cloud"
-        case .cloud: return "Doubao cloud (2.0)"
-        case .deepseek: return "DeepSeek cloud"
+        case .doubao: return "Doubao"
+        case .cloud: return "Doubao (2.0)"
+        case .deepseek: return "DeepSeek"
+        case .elevenlabs: return "ElevenLabs"
         case .say: return "macOS built-in voice"
         }
     }
@@ -23,6 +25,7 @@ enum EngineKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .doubao, .cloud: return "Sends text to Volcengine (billed)"
         case .deepseek: return "Sends text to DeepSeek (billed)"
+        case .elevenlabs: return "Sends text to ElevenLabs (billed)"
         case .say: return "Uses the built-in say command"
         }
     }
@@ -32,9 +35,20 @@ enum EngineKind: String, CaseIterable, Identifiable, Sendable {
     /// Voice ID list. The first is the one used when nothing was ever chosen.
     var builtInVoices: [String] {
         switch self {
-        case .doubao, .cloud: return [defaultVoice]
+        case .doubao, .cloud, .elevenlabs: return [defaultVoice]
         case .deepseek: return ["stella", "tide"]
         case .say: return []
+        }
+    }
+
+    /// Names for the built-in voices, shown instead of their IDs (0.9.0).
+    var builtInNames: [String: String] {
+        switch self {
+        case .doubao: return ["multi_female_tuanzi_v3_uranus_bigtts": "团子 Tuanzi"]
+        case .cloud: return ["zh_female_vv_uranus_bigtts": "Vivi"]
+        case .deepseek: return ["stella": "Stella", "tide": "Tide"]
+        case .elevenlabs: return ["hpp4J3VqNfWAUOO0d1Us": "Bella"]
+        case .say: return [:]
         }
     }
 
@@ -43,6 +57,7 @@ enum EngineKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .doubao, .cloud: return "Doubao"
         case .deepseek: return "DeepSeek"
+        case .elevenlabs: return "ElevenLabs"
         case .say: return "macOS"
         }
     }
@@ -52,6 +67,7 @@ enum EngineKind: String, CaseIterable, Identifiable, Sendable {
         case .doubao: return "multi_female_tuanzi_v3_uranus_bigtts"
         case .cloud: return "zh_female_vv_uranus_bigtts"
         case .deepseek: return "stella"
+        case .elevenlabs: return "hpp4J3VqNfWAUOO0d1Us"
         case .say: return ""
         }
     }
@@ -97,6 +113,9 @@ enum EngineFactory {
     static let doubaoURL = "wss://voice.cn-beijing.volces.com/api/v3/text-to-speech"
     static let cloudURL = "wss://openspeech.bytedance.com/api/v3/tts/bidirection"
     static let deepSeekURL = "wss://api.deepseek.com/v1/tools/tts"
+    static let elevenLabsURL = "wss://api.elevenlabs.io/v1/text-to-speech"
+    /// Not a shell variable: the app puts the model chosen in Settings here (0.9.0).
+    static let elevenLabsModelKey = "SONIC_BOOM_ELEVENLABS_MODEL"
 
     /// Builds the engine for `kind` from the user's environment (credentials stay in memory).
     static func make(_ kind: EngineKind, voice: String, environment env: [String: String]) throws -> PCMEngine {
@@ -123,6 +142,10 @@ enum EngineFactory {
             guard let key = value("DEEPSEEK_API_KEY") else { throw SpeechError.missingCredentials("DEEPSEEK_API_KEY") }
             guard ["stella", "tide"].contains(voice) else { throw SpeechError.invalidConfig("DeepSeek voice (stella or tide)") }
             return DeepSeekEngine(endpoint: URL(string: deepSeekURL)!, apiKey: key, voice: voice)
+        case .elevenlabs:
+            guard let key = value("ELEVENLABS_API_KEY") else { throw SpeechError.missingCredentials("ELEVENLABS_API_KEY") }
+            let model = value(elevenLabsModelKey).flatMap(ElevenLabsModel.init(rawValue:)) ?? .standard
+            return ElevenLabsEngine(endpoint: URL(string: elevenLabsURL)!, apiKey: key, voice: voice, model: model)
         case .say:
             throw SpeechError.invalidConfig("say is not a streaming engine")
         }

@@ -279,7 +279,7 @@ func testDoubaoEngine() async {
     }
     do { try await engine.synthesize("x") { _ in }; check(false, "55000000 throws") } catch {
         let text = (error as? SpeechError)?.description ?? ""
-        check(text.hasPrefix("code 55000000. The voice ID may not be one Doubao cloud (2.0) can use"), "55000000 explained: \(text)")
+        check(text.hasPrefix("code 55000000. The voice ID may not be one Doubao (2.0) can use"), "55000000 explained: \(text)")
     }
     check(DoubaoEngine.handshakeError(status: 401).description == "server error HTTP 401: check the Doubao API key"
           && DoubaoEngine.handshakeError(status: 403).description.contains("resource ID"), "2.0 handshake statuses explained")
@@ -360,7 +360,7 @@ func testReleaseNotes() {
 }
 
 func testDoubao3Engine() async {
-    section("Doubao cloud (3.0) engine against a mock server")
+    section("Doubao (3.0) engine against a mock server")
     guard let server = try? MockServer() else { check(false, "mock server starts"); return }
     defer { server.stop() }
     func audio(_ bytes: [UInt8]) -> String { #"{"event":"audio","audio":""# + Data(bytes).base64EncodedString() + #""}"# }
@@ -402,7 +402,7 @@ func testDoubao3Engine() async {
     }
     do { try await engine.synthesize("x") { _ in }; check(false, "voice error throws") } catch {
         let text = (error as? SpeechError)?.description ?? ""
-        check(text.hasPrefix("voice_not_found. Doubao cloud only supports 3.0 voices") && text.contains("Doubao cloud (2.0)")
+        check(text.hasPrefix("voice_not_found. Doubao only supports 3.0 voices") && text.contains("Doubao (2.0)")
               && !text.contains("SECRET"), "voice refusal explained, message not echoed: \(text)")
     }
     // Other errors: the code only; unknown codes stay "unknown".
@@ -447,13 +447,112 @@ func testDoubao3Engine() async {
     // A refused handshake says why (the server answers HTTP instead of opening the socket).
     check(Doubao3Engine.handshakeError(status: 403).description.contains("enable it in the Volcengine console")
           && Doubao3Engine.handshakeError(status: 401).description.contains("API key")
-          && Doubao3Engine.handshakeError(status: 404).description.contains("Doubao cloud (2.0)")
+          && Doubao3Engine.handshakeError(status: 404).description.contains("Doubao (2.0)")
           && Doubao3Engine.handshakeError(status: 500).description == "server error HTTP 500", "handshake statuses explained")
     // An empty voice is refused before connecting.
     let blank = Doubao3Engine(endpoint: base, apiKey: "k", voice: "")
     do { try await blank.synthesize("x") { _ in }; check(false, "blank voice throws") } catch {
         check((error as? SpeechError)?.description == "invalid voice ID", "blank voice refused")
     }
+}
+
+func testElevenLabsEngine() async {
+    section("ElevenLabs engine against a mock server")
+    guard let server = try? MockServer() else { check(false, "mock server starts"); return }
+    defer { server.stop() }
+    func audio(_ bytes: [UInt8]) -> String { #"{"audio":""# + Data(bytes).base64EncodedString() + #"","normalizedAlignment":{"chars":["x"]}}"# }
+    server.onMessage = { data, isText in
+        guard isText else { return [] }
+        return String(decoding: data, as: UTF8.self) == #"{"text":""}"# ? [audio([1, 2, 3, 4]), audio([5, 6]), #"{"audio":null,"isFinal":true}"#] : []
+    }
+    let base = URL(string: "ws://127.0.0.1:\(server.port)/v1/text-to-speech")!
+    let engine = ElevenLabsEngine(endpoint: base, apiKey: "SECRET", voice: "my voice/x", model: .multilingual)
+    let got = Recorder()
+    do {
+        try await engine.synthesize("Hello there") { got.add("\($0.count)") }
+        check(got.all == ["4", "2"], "base64 PCM decoded in order, final ends it")
+    } catch { check(false, "synthesize succeeds: \(error)") }
+    let sent = server.received.all
+    check(sent == [#"{"text":" "}"#, #"{"flush":true,"text":"Hello there "}"#, #"{"text":""}"#],
+          "open with a space, the text (ending in a space) flushed, then an empty text: \(sent)")
+    check(server.headers.all.contains("xi-api-key=SECRET"), "xi-api-key header")
+    let url = engine.url()
+    check(url.path(percentEncoded: true) == "/v1/text-to-speech/my%20voice%2Fx/stream-input"
+          && url.query == "model_id=eleven_multilingual_v2&output_format=pcm_24000", "voice as one segment; model and format in the query")
+    check(!url.absoluteString.contains("SECRET"), "key not in the URL")
+
+    // Errors: recognised kinds only, never the server's text.
+    for (body, expected) in [
+        (#"{"message":"Invalid API key SECRET","error":"invalid_api_key","code":1008}"#, "server error check the ElevenLabs API key"),
+        (#"{"message":"This request exceeds your quota","error":"quota_exceeded"}"#, "server error ElevenLabs quota used up for this month"),
+        (#"{"message":"A voice with voice_id x was not found","error":"voice_not_found"}"#, "voice not available. " + ElevenLabsEngine.voiceHint),
+        (#"{"message":"something SECRET went wrong"}"#, "server error ElevenLabs refused the request"),
+    ] {
+        server.onMessage = { data, isText in
+            guard isText, String(decoding: data, as: UTF8.self) == #"{"text":" "}"# else { return [] }
+            return [body]
+        }
+        do { try await engine.synthesize("x") { _ in }; check(false, "error throws") } catch {
+            let text = (error as? SpeechError)?.description ?? ""
+            check(text == expected && !text.contains("SECRET"), "\(expected): \(text)")
+        }
+    }
+    check(ElevenLabsEngine.classify("Model eleven_v3 is not supported")?.description.contains("model") == true
+          && ElevenLabsEngine.classify("Unusual activity") == nil, "classify")
+    check(ElevenLabsEngine.handshakeError(status: 401).description == "server error HTTP 401: check the ElevenLabs API key"
+          && ElevenLabsEngine.handshakeError(status: 404).description.hasPrefix("HTTP 404. Check the voice ID"), "handshake statuses")
+    // Final with no audio.
+    server.onMessage = { data, isText in
+        guard isText, String(decoding: data, as: UTF8.self) == #"{"text":""}"# else { return [] }
+        return [#"{"isFinal":true}"#]
+    }
+    do { try await engine.synthesize("x") { _ in }; check(false, "no audio throws") } catch {
+        check((error as? SpeechError)?.description == "no audio returned", "no audio: \(error)")
+    }
+    // Cancelling while the server keeps quiet ends promptly.
+    server.onMessage = { _, _ in [] }
+    let started = Date()
+    let task = Task { try await engine.synthesize("x") { _ in } }
+    try? await Task.sleep(nanoseconds: 200_000_000)
+    task.cancel()
+    _ = await task.result
+    check(Date().timeIntervalSince(started) < 3, "cancel ends it promptly")
+    let blank = ElevenLabsEngine(endpoint: base, apiKey: "k", voice: "")
+    do { try await blank.synthesize("x") { _ in }; check(false, "blank voice throws") } catch {
+        check((error as? SpeechError)?.description == "invalid voice ID", "blank voice refused")
+    }
+
+    // Voice lookup: request and answer.
+    let lookup = ElevenLabsVoices.request("ab/c d", apiKey: "SECRET")
+    check(lookup.url?.absoluteString == "https://api.elevenlabs.io/v1/voices/ab%2Fc%20d"
+          && lookup.value(forHTTPHeaderField: "xi-api-key") == "SECRET" && lookup.httpMethod == "GET", "lookup request")
+    check(ElevenLabsVoices.name(from: Data(#"{"voice_id":"x","name":"  Bella  ","category":"premade"}"#.utf8)) == "Bella"
+          && ElevenLabsVoices.name(from: Data(#"{"name":""}"#.utf8)) == nil
+          && ElevenLabsVoices.name(from: Data("not json".utf8)) == nil
+          && ElevenLabsVoices.name(from: Data(("{\"name\":\"" + String(repeating: "a", count: 99) + "\"}").utf8))?.count == VoiceNames.maxLength,
+          "lookup answer: name trimmed and capped")
+}
+
+func testVoiceNames() {
+    section("Voice names (0.9.0)")
+    let named = ["hpp4J3VqNfWAUOO0d1Us": "Bella", "abc": "Sarah"]
+    check(VoiceNames.resolve("Bella", named: named) == "hpp4J3VqNfWAUOO0d1Us" && VoiceNames.resolve(" sarah ", named: named) == "abc",
+          "a name resolves to its ID, ignoring case and spaces")
+    check(VoiceNames.resolve("abc", named: named) == "abc" && VoiceNames.resolve("zzz", named: named) == "zzz", "an ID stays an ID")
+    check(VoiceNames.resolve("Twin", named: ["a": "Twin", "b": "twin"]) == "Twin", "an ambiguous name isn't guessed")
+    check(VoiceNames.cleaned("  Line\nbreak  ") == "Line break" && VoiceNames.cleaned("   ") == nil
+          && VoiceNames.cleaned(String(repeating: "x", count: 60))?.count == VoiceNames.maxLength, "names cleaned")
+    let cleaned = VoiceNames.cleaned(["elevenlabs": ["a": "A", "gone": "G", "b": " "], "nope": ["x": "X"]],
+                                     saved: ["elevenlabs": ["a", "b"]])
+    check(cleaned == ["elevenlabs": ["a": "A"]], "names kept only for saved voices of known engines: \(cleaned)")
+    // settings.json: a 0.8.0 file loads; names and the model round-trip.
+    let old = try? JSONDecoder().decode(Settings.self, from: Data(#"{"engine":"doubao","savedVoices":{"cloud":["x"]}}"#.utf8))
+    check(old?.voiceNames == [:] && old?.elevenLabsModel == "eleven_flash_v2_5", "a 0.8.0 settings file loads")
+    var settings = Settings()
+    settings.voiceNames = ["cloud": ["x": "Dacey"]]
+    settings.elevenLabsModel = "eleven_multilingual_v2"
+    let again = (try? JSONEncoder().encode(settings)).flatMap { try? JSONDecoder().decode(Settings.self, from: $0) }
+    check(again?.voiceNames == ["cloud": ["x": "Dacey"]] && again?.elevenLabsModel == "eleven_multilingual_v2", "names and model saved")
 }
 
 func testDeepSeekEngine() async {
@@ -865,8 +964,31 @@ func testEngineFactory() {
     do { _ = try EngineFactory.make(.cloud, voice: "v", environment: [:]); check(false, "no keys throws") } catch {
         check("\(error)".hasPrefix("missing"), "missing keys named")
     }
-    check(EngineKind(rawValue: "local") == nil && EngineKind.allCases == [.doubao, .cloud, .deepseek, .say], "no local engine")
-    // 0.8.0: Doubao cloud (3.0) is its own engine, reading the same key; 2.0 keeps the id "cloud".
+    check(EngineKind(rawValue: "local") == nil && EngineKind.allCases == [.doubao, .cloud, .deepseek, .elevenlabs, .say], "no local engine")
+    // 0.9.0: ElevenLabs, Flash v2.5 by default; the model chosen in Settings comes in a reserved key.
+    let eleven = try? EngineFactory.make(.elevenlabs, voice: "hpp4J3VqNfWAUOO0d1Us", environment: ["ELEVENLABS_API_KEY": "e"]) as? ElevenLabsEngine
+    let elevenReq = eleven?.makeRequest()
+    check(elevenReq?.url?.absoluteString
+          == "wss://api.elevenlabs.io/v1/text-to-speech/hpp4J3VqNfWAUOO0d1Us/stream-input?model_id=eleven_flash_v2_5&output_format=pcm_24000"
+          && elevenReq?.value(forHTTPHeaderField: "xi-api-key") == "e" && !(elevenReq?.url?.absoluteString.contains("=e&") ?? true),
+          "elevenlabs: URL with voice, model and PCM; key only in xi-api-key")
+    let multi = try? EngineFactory.make(.elevenlabs, voice: "v", environment: ["ELEVENLABS_API_KEY": "e",
+        EngineFactory.elevenLabsModelKey: "eleven_multilingual_v2"]) as? ElevenLabsEngine
+    check(multi?.model == .multilingual, "the Settings model is used")
+    let odd = try? EngineFactory.make(.elevenlabs, voice: "v", environment: ["ELEVENLABS_API_KEY": "e",
+        EngineFactory.elevenLabsModelKey: "eleven_v3"]) as? ElevenLabsEngine
+    check(odd?.model == .flash, "an unknown model falls back to Flash v2.5")
+    do { _ = try EngineFactory.make(.elevenlabs, voice: "v", environment: [:]); check(false, "elevenlabs without a key throws") } catch {
+        check("\(error)" == "missing ELEVENLABS_API_KEY", "elevenlabs names the missing key")
+    }
+    check(EngineKind.elevenlabs.label == "ElevenLabs" && EngineKind.elevenlabs.defaultVoice == "hpp4J3VqNfWAUOO0d1Us"
+          && EngineKind.elevenlabs.builtInNames["hpp4J3VqNfWAUOO0d1Us"] == "Bella"
+          && EngineKind.doubao.builtInNames[EngineKind.doubao.defaultVoice] == "团子 Tuanzi"
+          && EngineKind.cloud.builtInNames[EngineKind.cloud.defaultVoice] == "Vivi"
+          && EngineKind.deepseek.builtInNames == ["stella": "Stella", "tide": "Tide"], "built-in voice names")
+    check(Credentials.cloudEngines.contains(.elevenlabs) && Credentials.shellVariables.contains("ELEVENLABS_API_KEY")
+          && !Credentials.shellVariables.contains(EngineFactory.elevenLabsModelKey), "ElevenLabs key read from the shell; the model isn't")
+    // 0.8.0: Doubao (3.0) is its own engine, reading the same key; 2.0 keeps the id "cloud".
     let three = try? EngineFactory.make(.doubao, voice: "multi_female_tuanzi_v3_uranus_bigtts", environment: keys) as? Doubao3Engine
     let threeReq = three?.makeRequest()
     check(threeReq?.url?.absoluteString
@@ -876,7 +998,7 @@ func testEngineFactory() {
     do { _ = try EngineFactory.make(.doubao, voice: "v", environment: [:]); check(false, "3.0 without a key throws") } catch {
         check("\(error)" == "missing DOUBAO_API_KEY", "3.0 names the missing key")
     }
-    check(EngineKind.doubao.label == "Doubao cloud" && EngineKind.cloud.label == "Doubao cloud (2.0)"
+    check(EngineKind.doubao.label == "Doubao" && EngineKind.cloud.label == "Doubao (2.0)"
           && EngineKind.doubao.defaultVoice == "multi_female_tuanzi_v3_uranus_bigtts"
           && EngineKind.cloud.defaultVoice == "zh_female_vv_uranus_bigtts", "labels and default voices")
     check(Settings().engine == "say", "new settings start on the macOS voice")
@@ -923,7 +1045,7 @@ func testSayVoices() {
 
 func testCredentials() {
     section("Credentials")
-    check(Credentials.shellVariables == ["DOUBAO_API_KEY", "DOUBAO_RESOURCE_ID", "DEEPSEEK_API_KEY",
+    check(Credentials.shellVariables == ["DOUBAO_API_KEY", "DOUBAO_RESOURCE_ID", "DEEPSEEK_API_KEY", "ELEVENLABS_API_KEY",
                                          "SONIC_BOOM_NO_UPDATE_CHECK", "PATH"],
           "only Sonic Boom's variables (and PATH, for the boom command hint) are read from the shell")
     func payload(_ entries: [String]) -> Data {
@@ -1421,6 +1543,8 @@ struct EngineTests {
         await testUpdates()
         await testDoubaoEngine()
         await testDoubao3Engine()
+        await testElevenLabsEngine()
+        testVoiceNames()
         await testDeepSeekEngine()
         await testController()
         if binary.isEmpty { print("(skipping socket tests: no binary given)") }
