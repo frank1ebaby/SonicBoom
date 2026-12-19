@@ -4,13 +4,16 @@
 import Foundation
 
 enum EngineKind: String, CaseIterable, Identifiable, Sendable {
-    case cloud, deepseek, say
+    /// `doubao` is Doubao Seed-TTS 3.0 (0.8.0); `cloud` is the older Doubao 2.0 engine, which keeps
+    /// its id so existing settings, `boom --tts cloud` and BOOM_TTS=cloud keep meaning 2.0.
+    case doubao, cloud, deepseek, say
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .cloud: return "Doubao cloud"
+        case .doubao: return "Doubao cloud"
+        case .cloud: return "Doubao cloud (2.0)"
         case .deepseek: return "DeepSeek cloud"
         case .say: return "macOS built-in voice"
         }
@@ -18,7 +21,7 @@ enum EngineKind: String, CaseIterable, Identifiable, Sendable {
 
     var note: String {
         switch self {
-        case .cloud: return "Sends text to Volcengine (billed)"
+        case .doubao, .cloud: return "Sends text to Volcengine (billed)"
         case .deepseek: return "Sends text to DeepSeek (billed)"
         case .say: return "Uses the built-in say command"
         }
@@ -29,14 +32,24 @@ enum EngineKind: String, CaseIterable, Identifiable, Sendable {
     /// Voice ID list. The first is the one used when nothing was ever chosen.
     var builtInVoices: [String] {
         switch self {
-        case .cloud: return [defaultVoice]
+        case .doubao, .cloud: return [defaultVoice]
         case .deepseek: return ["stella", "tide"]
         case .say: return []
         }
     }
 
+    /// The company behind a cloud engine, for messages about its key.
+    var provider: String {
+        switch self {
+        case .doubao, .cloud: return "Doubao"
+        case .deepseek: return "DeepSeek"
+        case .say: return "macOS"
+        }
+    }
+
     var defaultVoice: String {
         switch self {
+        case .doubao: return "multi_female_tuanzi_v3_uranus_bigtts"
         case .cloud: return "zh_female_vv_uranus_bigtts"
         case .deepseek: return "stella"
         case .say: return ""
@@ -60,6 +73,8 @@ enum SpeechError: Error, CustomStringConvertible {
     case stalled(String)
     case tooMuchAudio(Int)
     case playback(String)
+    /// The service refused the voice (its error code), with what to do about it (0.8.0).
+    case voiceRefused(String, hint: String)
 
     /// Short, secret-free label for logs and the status line.
     var description: String {
@@ -73,11 +88,13 @@ enum SpeechError: Error, CustomStringConvertible {
         case .stalled(let what): return what
         case .tooMuchAudio(let bytes): return "too much audio (over \(bytes / 1_000_000) MB)"
         case .playback(let what): return "playback failed (\(what))"
+        case .voiceRefused(let code, let hint): return "\(code). \(hint)"
         }
     }
 }
 
 enum EngineFactory {
+    static let doubaoURL = "wss://voice.cn-beijing.volces.com/api/v3/text-to-speech"
     static let cloudURL = "wss://openspeech.bytedance.com/api/v3/tts/bidirection"
     static let deepSeekURL = "wss://api.deepseek.com/v1/tools/tts"
 
@@ -88,6 +105,12 @@ enum EngineFactory {
             return v.isEmpty ? nil : v
         }
         switch kind {
+        case .doubao:
+            // The same Volcengine API key as Doubao 2.0; 3.0 needs no resource ID.
+            guard let key = value("DOUBAO_API_KEY") else {
+                throw SpeechError.missingCredentials("DOUBAO_API_KEY")
+            }
+            return Doubao3Engine(endpoint: URL(string: doubaoURL)!, apiKey: key, voice: voice)
         case .cloud:
             // Volcengine authenticates with one API key (0.4.1); the old app key + access key pair
             // is no longer read.

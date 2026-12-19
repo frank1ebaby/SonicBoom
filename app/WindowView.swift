@@ -60,7 +60,7 @@ struct ContentView: View {
     }
 
     private var compactExplanation: String {
-        "Compact and Pin shrinks Sonic Boom to just the text box and pins it above other apps, on every desktop and over full-screen apps, so you or an agent can always reach it. Press Expand to bring back the full window."
+        "Compact and Pin shrinks Sonic Boom to just the text box and pins it above other windows on every desktop, so you or an agent can reach it while working in other apps. Apps in full screen cover it. Press Expand to bring back the full window."
     }
 
     // MARK: Composer
@@ -138,7 +138,7 @@ struct ContentView: View {
                 } else {
                     Text("Voice ID").fixedSize()
                     HStack(spacing: 6) {
-                        VoiceComboBox(text: $model.voice, choices: model.voiceChoices(for: model.engine))
+                        VoiceComboBox(text: $model.voice, choices: model.voiceChoices(for: model.engine), owner: model.engine.rawValue)
                             // Fixed: the width it had at the window's old minimum size. A wider
                             // window widens the gap before Mute, not the field.
                             .frame(width: 313)
@@ -160,7 +160,12 @@ struct ContentView: View {
     }
 
     private var voiceHelp: String {
-        "The voice \(model.engine.label) speaks with. Default: \(model.engine.defaultVoice). Pick one from the list or type an ID; add more in Settings ▸ Voices."
+        let base = "The voice \(model.engine.label) speaks with. Default: \(model.engine.defaultVoice). Pick one from the list or type an ID; add more in Settings ▸ Voices."
+        switch model.engine {
+        case .doubao: return base + "\n\n" + Doubao3Engine.voiceHint
+        case .cloud: return base + "\n\n" + Doubao3Engine.legacyHint
+        default: return base
+        }
     }
 
     private var voiceHelpButton: some View {
@@ -256,6 +261,7 @@ struct ContentView: View {
     /// Red for an error, yellow while muted, blue while speaking, green when ready.
     private var statusColor: Color {
         if model.statusIsError { return .red }
+        if model.statusIsWarning { return .orange }
         if model.muted { return .yellow }
         return model.isSpeaking ? .accentColor : .green
     }
@@ -267,7 +273,7 @@ struct ContentView: View {
                 .frame(width: 7, height: 7)
             Text(model.status)
                 .font(.caption)
-                .foregroundStyle(model.statusIsError ? Color.red : Color.secondary)
+                .foregroundStyle(model.statusIsError ? Color.red : model.statusIsWarning ? Color.orange : Color.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .help(model.status)
@@ -375,7 +381,7 @@ struct HistoryRow: View {
             }
             HStack(spacing: 5) {
                 Circle().fill(color).frame(width: 6, height: 6)
-                Text(line.status.label).foregroundStyle(problem ? Color.red : Color.secondary)
+                Text(line.status.label).foregroundStyle(problem ? color : Color.secondary)
                 Text("·").foregroundStyle(.tertiary)
                 Text(line.engine.label).foregroundStyle(.secondary)
                 Text("·").foregroundStyle(.tertiary)
@@ -393,7 +399,13 @@ struct HistoryRow: View {
             if let reason = line.status.reason {
                 Text(reason)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(color)
+                    .lineLimit(2)
+            }
+            if line.tooLong {
+                Text("Over \(SpeechController.maxCharacters) characters: only “\(SpeechController.tooLongNotice)” was read.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
                     .lineLimit(2)
             }
         }
@@ -407,7 +419,9 @@ struct HistoryRow: View {
         }
     }
 
+    /// Red for a failure or mute; orange when the macOS voice spoke instead (it was heard).
     private var color: Color {
+        if case .fellBack = line.status { return .orange }
         if problem { return .red }
         if line.status == .speaking { return .accentColor }
         if line.status == .interrupted { return .secondary }
@@ -595,6 +609,9 @@ final class TrailingHint: NSView {
 struct VoiceComboBox: NSViewRepresentable {
     @Binding var text: String
     let choices: [String]
+    /// Which engine the field belongs to. When it changes, the field shows the new engine's voice
+    /// even while it's being edited (0.8.0: the old engine's text used to stay).
+    let owner: String
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -615,13 +632,21 @@ struct VoiceComboBox: NSViewRepresentable {
 
     func updateNSView(_ box: NSComboBox, context: Context) {
         context.coordinator.parent = self
-        update(box)
+        update(box, coordinator: context.coordinator)
     }
 
-    private func update(_ box: NSComboBox) {
+    private func update(_ box: NSComboBox, coordinator: Coordinator? = nil) {
         if (box.objectValues as? [String]) != choices {
             box.removeAllItems()
             box.addItems(withObjectValues: choices)
+        }
+        if let coordinator, coordinator.owner != owner {
+            // Another engine: drop any edit in progress (it belonged to the old engine, and was
+            // already saved for it as it was typed), then show this engine's voice.
+            coordinator.owner = owner
+            if box.currentEditor() != nil { box.abortEditing() }
+            box.stringValue = text
+            return
         }
         // Don't fight the person typing.
         if box.currentEditor() == nil, box.stringValue != text { box.stringValue = text }
@@ -629,7 +654,17 @@ struct VoiceComboBox: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSComboBoxDelegate {
         var parent: VoiceComboBox
-        init(_ parent: VoiceComboBox) { self.parent = parent }
+        var owner: String
+        init(_ parent: VoiceComboBox) {
+            self.parent = parent
+            owner = parent.owner
+        }
+
+        /// Leaving the field shows what's in use, in case the two drifted apart while typing.
+        func controlTextDidEndEditing(_ notification: Notification) {
+            guard let box = notification.object as? NSComboBox, box.stringValue != parent.text else { return }
+            box.stringValue = parent.text
+        }
 
         func controlTextDidChange(_ notification: Notification) {
             guard let box = notification.object as? NSComboBox else { return }

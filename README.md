@@ -24,7 +24,7 @@ or copy it into your agent's skills folder.
 | :--- | :--- | :--- |
 | **macOS built-in voice** (`say`) | Works out of the box | Free |
 | **DeepSeek** | An API key | Billed by DeepSeek |
-| **Doubao** (Volcengine) | An API key | Billed by Volcengine |
+| **Doubao** (Volcengine): 3.0 voices, and 2.0 with Doubao cloud (2.0) | An API key | Billed by Volcengine |
 
 The macOS voice works with no setup. For better voices, Sonic Boom has built-in support for cloud
 TTS APIs. These APIs are optimised and field-tested for low latency, with bidirectional
@@ -47,11 +47,15 @@ You need an **Apple Silicon Mac** (M1 or later) with macOS 13 or later.
 Sonic Boom is signed by its author, not through Apple's paid developer program, so macOS blocks
 the first launch. You only do this once:
 
-1. Open Sonic Boom. macOS says it can't verify that Sonic Boom is free of malware. Click **Done**
-   (not **Move to Trash**).
+1. Open Sonic Boom. macOS says it can't verify that Sonic Boom is free of malware. Click **Done**,
+   the gray button under the blue **Move to Trash**.
 2. Open **System Settings ▸ Privacy & Security**, scroll down, and click **Open Anyway** next to
    the message about Sonic Boom.
-3. Confirm with **Open Anyway** again. Sonic Boom opens.
+3. A second alert appears, again with **Move to Trash** in blue. Click **Open Anyway**, the gray
+   button under it. Sonic Boom opens.
+
+On an account without admin rights, macOS may ask for an administrator's name and password here,
+and again when you move Sonic Boom into Applications.
 
 ### Build it yourself
 

@@ -334,7 +334,33 @@ struct SayVoiceSection: Identifiable, Sendable {
 extension SayRunner {
     /// Lines look like `Albert              en_US    # Hello! My name is Albert.` The name may
     /// contain spaces and parentheses, so: text before "#", last word = locale, rest = name.
+    /// `say -v ?` lists some voices twice (0.8.0, Mac mini run); each name is kept once.
     static func parseVoices(_ output: String) -> [SayVoice] {
+        var seen = Set<String>()
+        return parseVoiceLines(output).filter { seen.insert($0.name).inserted }
+    }
+
+    /// A voice's name without the language macOS may add in parentheses, which follows the system
+    /// language: "Tingting (中文（中国大陆）)" and "Daniel (English (UK))" → "Tingting", "Daniel".
+    static func baseName(_ name: String) -> String {
+        guard name.hasSuffix(")") else { return name }
+        var depth = 0
+        var index = name.endIndex
+        while index > name.startIndex {
+            index = name.index(before: index)
+            if name[index] == ")" { depth += 1 }
+            if name[index] == "(" {
+                depth -= 1
+                if depth == 0 {
+                    let base = name[..<index].trimmingCharacters(in: .whitespaces)
+                    return base.isEmpty ? name : base
+                }
+            }
+        }
+        return name
+    }
+
+    private static func parseVoiceLines(_ output: String) -> [SayVoice] {
         output.split(separator: "\n").compactMap { line in
             guard let hash = line.firstIndex(of: "#") else { return nil }
             let left = line[..<hash].trimmingCharacters(in: .whitespaces)

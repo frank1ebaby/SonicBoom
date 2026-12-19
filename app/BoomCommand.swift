@@ -25,8 +25,12 @@ extension BoomModel {
             || BoomLink.isOnPath(ProcessInfo.processInfo.environment["PATH"], home: linkHome)
     }
 
-    func refreshBoomLink() {
-        boomLinkStatus = BoomLink.status(app: appURL, home: linkHome)
+    /// Looks at the link again. A change made outside Sonic Boom clears the last action's message,
+    /// so an old "Removed …" never sits beside a newer state (0.8.0).
+    func refreshBoomLink(keepMessage: Bool = false) {
+        let status = BoomLink.status(app: appURL, home: linkHome)
+        if !keepMessage, status != boomLinkStatus { boomLinkMessage = nil }
+        boomLinkStatus = status
     }
 
     func installBoomCommand() {
@@ -36,7 +40,7 @@ extension BoomModel {
         case .failure(let error):
             boomLinkMessage = "\(error)"
         }
-        refreshBoomLink()
+        refreshBoomLink(keepMessage: true)
     }
 
     func removeBoomCommand() {
@@ -44,7 +48,7 @@ extension BoomModel {
         case .success: boomLinkMessage = "Removed \(boomLinkPath)."
         case .failure(let error): boomLinkMessage = "\(error)"
         }
-        refreshBoomLink()
+        refreshBoomLink(keepMessage: true)
     }
 
     func copyPathCommand() {

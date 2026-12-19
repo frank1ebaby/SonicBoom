@@ -17,11 +17,13 @@ enum BoomCLI {
       boom                 interactive: each line you type is spoken (Ctrl-D to quit)
 
     Options:
-      --tts <engine>   cloud (Doubao cloud) · deepseek (DeepSeek cloud)
-                       · say (macOS built-in voice)
+      --tts <engine>   doubao (Doubao cloud, 3.0 voices) · cloud (Doubao cloud (2.0),
+                       2.0 and 1.0 voices) · deepseek (DeepSeek cloud) · say (macOS
+                       built-in voice)
                        Default: BOOM_TTS, else the engine chosen in the app window.
-      --tone <id>      voice id: a Doubao voice for cloud
-                       (e.g. zh_female_vv_uranus_bigtts), stella/tide for deepseek,
+      --tone <id>      voice id: a 3.0 voice for doubao
+                       (e.g. multi_female_tuanzi_v3_uranus_bigtts), a 2.0 or 1.0 voice
+                       for cloud (e.g. zh_female_vv_uranus_bigtts), stella/tide for deepseek,
                        a macOS voice name for say. --voice is the same option.
                        Default: BOOM_TONE, else the voice set in the app window.
       --mute           mute Sonic Boom (stops the current line)
@@ -92,7 +94,7 @@ enum BoomCLI {
             i += 1
         }
         if let engine = options.engine, EngineKind(rawValue: engine) == nil {
-            throw ParseError.message("unknown engine '\(engine)' (cloud, deepseek, say)")
+            throw ParseError.message("unknown engine '\(engine)' (doubao, cloud, deepseek, say)")
         }
         if options.update && (options.command != .speak || !options.words.isEmpty || options.dryRun) {
             throw ParseError.message("--update takes no text and no other command")

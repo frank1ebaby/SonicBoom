@@ -12,7 +12,8 @@ enum KeySource: String, Codable, Sendable {
     var label: String {
         switch self {
         case .saved: return "saved in Settings"
-        case .shell: return "from ~/.zshrc"
+        // The shell reads ~/.zshenv as well as ~/.zshrc, and either can hold the key (0.8.0).
+        case .shell: return "from your shell (~/.zshrc or ~/.zshenv)"
         case .none: return "not set"
         }
     }
@@ -29,12 +30,13 @@ enum Credentials {
     static let shellVariables: Set<String> = [doubaoAPIKey, doubaoResourceID, deepSeekAPIKey,
                                               Updates.offVariable, "PATH"]
 
-    /// The engines that need a key.
-    static let cloudEngines: [EngineKind] = [.cloud, .deepseek]
+    /// The engines that need a key. Both Doubao engines read the same key (0.8.0).
+    static let cloudEngines: [EngineKind] = [.doubao, .cloud, .deepseek]
 
     /// Every variable that belongs to `engine`, including optional ones.
     static func names(_ engine: EngineKind) -> [String] {
         switch engine {
+        case .doubao: return [doubaoAPIKey]
         case .cloud: return [doubaoAPIKey, doubaoResourceID]
         case .deepseek: return [deepSeekAPIKey]
         case .say: return []
@@ -55,7 +57,7 @@ enum Credentials {
     /// True if `values` hold enough to use `engine`.
     static func isComplete(_ engine: EngineKind, in values: [String: String]) -> Bool {
         switch engine {
-        case .cloud: return value(doubaoAPIKey, in: values) != nil
+        case .doubao, .cloud: return value(doubaoAPIKey, in: values) != nil
         case .deepseek: return value(deepSeekAPIKey, in: values) != nil
         case .say: return true
         }
