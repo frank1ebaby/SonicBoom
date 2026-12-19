@@ -4,8 +4,9 @@
 import Foundation
 
 struct Settings: Codable, Equatable, Sendable {
-    /// New settings start on Doubao cloud (3.0); existing files keep what they saved (0.8.0).
-    var engine: String = EngineKind.doubao.rawValue
+    /// New settings start on the macOS voice, which works with no key; existing files keep what
+    /// they saved (0.8.0, from the Mac mini run: a cloud default made a fresh install look broken).
+    var engine: String = EngineKind.say.rawValue
     /// Voice id per engine; blank or missing means the engine's default.
     var voices: [String: String] = [:]
     /// Voice IDs saved in Settings ▸ Voices, per cloud engine, in the order they were added (0.4.0).

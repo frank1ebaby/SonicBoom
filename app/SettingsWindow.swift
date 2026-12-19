@@ -170,9 +170,9 @@ struct ProvidersSettings: View {
                         .accessibilityLabel("Test \(tested.label)")
                         .help("Speaks a short line with \(tested.label).")
                 }
-                Button("Remove saved keys") { Task { await model.saveKeys(engine, [:]) } }
+                Button("Remove Saved \(engine.provider) Key") { Task { await model.saveKeys(engine, [:]) } }
                     .disabled(model.keySource(engine) != .saved)
-                    .accessibilityLabel("Remove saved \(engine.label) keys")
+                    .help("Removes the \(engine.provider) key saved in Settings. Keys in your shell files are untouched.")
                 Spacer()
             }
             ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
@@ -257,17 +257,22 @@ struct VoicesSettings: View {
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("\(id), built-in \(engine.label) voice")
                     }
-                    ForEach(model.savedVoices(for: engine), id: \.self) { id in
-                        HStack {
-                            Text(id)
-                                .font(.system(.body, design: .monospaced))
-                                .textSelection(.enabled)
-                            Spacer()
-                            Button("Remove") { model.removeSavedVoice(id, for: engine) }
-                                .accessibilityLabel("Remove \(id) from \(engine.label) voices")
-                        }
-                    }
+                    // Add comes before the saved voices, and a long list scrolls in place, so the
+                    // field and its messages stay on screen however many voices are saved (0.8.0).
                     addRow(engine)
+                    let saved = model.savedVoices(for: engine)
+                    if saved.count > Self.rowsBeforeScrolling {
+                        ScrollView {
+                            VStack(spacing: 6) {
+                                ForEach(saved, id: \.self) { savedRow($0, engine) }
+                            }
+                            .padding(.trailing, 12)
+                        }
+                        .frame(height: 190)
+                        .accessibilityLabel("Saved \(engine.label) voices, \(saved.count)")
+                    } else {
+                        ForEach(saved, id: \.self) { savedRow($0, engine) }
+                    }
                 } header: {
                     Text(title(engine))
                 } footer: {
@@ -284,8 +289,23 @@ struct VoicesSettings: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 540)
-        .fixedSize(horizontal: false, vertical: true)
+        // A fixed height that scrolls, rather than one that grows with the lists and can run off
+        // the screen (0.8.0).
+        .frame(width: 540, height: 620)
+    }
+
+    /// Past this many saved voices, the list scrolls inside its section.
+    static let rowsBeforeScrolling = 6
+
+    private func savedRow(_ id: String, _ engine: EngineKind) -> some View {
+        HStack {
+            Text(id)
+                .font(.system(.body, design: .monospaced))
+                .textSelection(.enabled)
+            Spacer()
+            Button("Remove") { model.removeSavedVoice(id, for: engine) }
+                .accessibilityLabel("Remove \(id) from \(engine.label) voices")
+        }
     }
 
     private func title(_ engine: EngineKind) -> String {

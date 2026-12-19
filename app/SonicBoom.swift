@@ -33,6 +33,8 @@ struct SpokenLine: Identifiable {
     let voice: String
     let fromCLI: Bool
     var status: LineStatus
+    /// Over the length limit: only the short notice was read (0.8.0).
+    var tooLong = false
 }
 
 // MARK: - Model
@@ -60,10 +62,15 @@ final class BoomModel: ObservableObject {
         didSet {
             guard oldValue != compact else { return }
             store.update { [compact] in $0.compact = compact }
+            // While the layouts swap, the window passes through sizes nobody chose (the full
+            // layout's minimum, for one); none of them is saved as a layout's size (0.8.0, Mac mini
+            // run: compact reopened at the full window's minimum).
+            switchingLayout += 1
             // After SwiftUI has swapped the layout, so the window's minimum size already fits it.
             DispatchQueue.main.async { [weak self] in
                 self?.applyCompact(resize: true)
                 self?.requestFocus()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.switchingLayout -= 1 }
             }
         }
     }
@@ -85,6 +92,8 @@ final class BoomModel: ObservableObject {
     @Published private(set) var lines: [SpokenLine] = []
     @Published private(set) var status = "Loading your shell settings…"
     @Published private(set) var statusIsError = false
+    /// Orange: it worked, but not as asked (spoken with the macOS voice instead) (0.8.0).
+    @Published private(set) var statusIsWarning = false
     /// Voices installed for macOS say, grouped for the window's menu (loaded at launch).
     @Published private(set) var sayVoiceSections: [SayVoiceSection] = []
     /// Where each cloud engine's key comes from (Settings, ~/.zshrc, or nowhere).
@@ -154,10 +163,10 @@ final class BoomModel: ObservableObject {
         store.update { settings in
             settings.voices = SavedVoices.cleanedInUse(settings.voices)
             settings.savedVoices = SavedVoices.cleaned(settings.savedVoices)
-            if EngineKind(rawValue: settings.engine) == nil { settings.engine = EngineKind.doubao.rawValue }
+            if EngineKind(rawValue: settings.engine) == nil { settings.engine = EngineKind.say.rawValue }
         }
         let saved = store.settings
-        let initial = EngineKind(rawValue: saved.engine) ?? .doubao
+        let initial = EngineKind(rawValue: saved.engine) ?? .say
         controller = SpeechController(log: SpeechLog(url: home.speechLogURL), muted: saved.muted)
         engine = initial
         voice = saved.voices[initial.rawValue] ?? initial.defaultVoice
@@ -183,12 +192,24 @@ final class BoomModel: ObservableObject {
             DispatchQueue.global().async { continuation.resume(returning: SayRunner.installedVoices()) }
         }
         sayVoiceSections = SayRunner.sections(voices, preferredLanguages: Locale.preferredLanguages)
+        // A name saved as "Daniel" while macOS now lists "Daniel (English (UK))" (or the other way
+        // round): use the listed name, so the menu shows it as chosen, not "not installed" (0.8.0).
+        if engine == .say, !voice.isEmpty, let listed = installedSayVoice(matching: voice), listed != voice {
+            voice = listed
+        }
+    }
+
+    /// The installed voice with this name, or with the same name apart from the language suffix.
+    func installedSayVoice(matching name: String) -> String? {
+        let all = sayVoiceSections.flatMap(\.voices).map(\.name)
+        if all.contains(name) { return name }
+        let base = SayRunner.baseName(name)
+        let matches = all.filter { SayRunner.baseName($0) == base }
+        return matches.count == 1 ? matches[0] : nil
     }
 
     /// True if `name` is one of the installed say voices.
-    func isInstalledSayVoice(_ name: String) -> Bool {
-        sayVoiceSections.contains { $0.voices.contains { $0.name == name } }
-    }
+    func isInstalledSayVoice(_ name: String) -> Bool { installedSayVoice(matching: name) != nil }
 
     // MARK: Saved voices (Settings ▸ Voices)
 
@@ -240,7 +261,7 @@ final class BoomModel: ObservableObject {
         }
         // Each layout remembers its own frame.
         frameSaver = FrameSaver(window: window) { [weak self] frame in
-            guard let self else { return }
+            guard let self, self.switchingLayout == 0 else { return }
             if self.compact { self.store.update { $0.compactFrame = frame } }
             else { self.store.update { $0.windowFrame = frame } }
         }
@@ -299,15 +320,25 @@ final class BoomModel: ObservableObject {
 
         let current = window.frame
         let saved = compact ? store.settings.compactFrame : store.settings.windowFrame
+        let target: NSRect
         if let saved {
             window.setFrame(from: saved)
+            target = window.frame
         } else {
             let size = compact ? Self.compactSize : NSSize(width: 600, height: 580)
-            window.setFrame(NSRect(x: current.minX, y: current.maxY - size.height,
-                                   width: size.width, height: size.height), display: true)
+            target = NSRect(x: current.minX, y: current.maxY - size.height, width: size.width, height: size.height)
+            window.setFrame(target, display: true)
+        }
+        // If the old layout's minimum size pushed the window back out, set it again once the new
+        // layout is in place.
+        DispatchQueue.main.async { [weak window] in
+            guard let window, window.frame.size != target.size else { return }
+            window.setFrame(target, display: true)
         }
     }
     private var frameSaver: FrameSaver?
+    /// Above zero while Compact and Pin or Expand is moving the window (see `compact`).
+    private var switchingLayout = 0
 
     private func startServer() {
         let server = BoomServer(path: home.socketPath) { request in await BoomModel.shared.handle(request) }
@@ -395,7 +426,7 @@ final class BoomModel: ObservableObject {
             savedKeys = all
             refreshKeys()
             let removing = values.isEmpty
-            keyMessages[engine] = KeyMessage(removing ? "Removed the saved keys." : "Saved to your Keychain.")
+            keyMessages[engine] = KeyMessage(removing ? "Removed the saved \(engine.provider) key." : "Saved to your Keychain.")
         } else {
             keyMessages[engine] = KeyMessage("Couldn't save: \(result.1 ?? "unknown error").", isError: true)
         }
@@ -481,10 +512,16 @@ final class BoomModel: ObservableObject {
             return ("empty", nil)
         case .accepted(let id):
             let shown = voice.isEmpty ? (engine == .say ? "system voice" : engine.defaultVoice) : voice
-            lines.insert(SpokenLine(id: id, text: text, engine: engine, voice: shown, fromCLI: fromCLI,
-                                    status: .speaking), at: 0)
+            var line = SpokenLine(id: id, text: text, engine: engine, voice: shown, fromCLI: fromCLI, status: .speaking)
+            line.tooLong = TextCleaner.clean(text).count > SpeechController.maxCharacters
+            lines.insert(line, at: 0)
             if lines.count > BoomModel.historyLimit { lines.removeLast(lines.count - BoomModel.historyLimit) }
-            setStatus("Speaking via \(engine.label).")
+            // Without a key the macOS voice speaks at once: say so rather than "via Doubao cloud".
+            if engine != .say, keySource(engine) == .none {
+                setStatus("Speaking via the macOS built-in voice: no \(engine.label) key yet.")
+            } else {
+                setStatus("Speaking via \(engine.label).")
+            }
             return ("accepted", id)
         }
     }
@@ -498,23 +535,34 @@ final class BoomModel: ObservableObject {
             // A reason may end in its own full stop (a 3.0 voice refusal does, 0.8.0).
             func sentence(_ reason: String) -> String { reason.hasSuffix(".") ? String(reason.dropLast()) : reason }
             switch status {
+            case .spoken:
+                // The result shows here too, for anyone who missed the audio (0.8.0).
+                keyMessages[tested] = KeyMessage("Test spoken with \(tested.label).")
             case .fellBack(let reason):
                 keyMessages[tested] = KeyMessage("Failed: \(sentence(reason)). The macOS built-in voice read it instead.", isError: true)
             case .failed(let reason): keyMessages[tested] = KeyMessage("Failed: \(sentence(reason)).", isError: true)
+            case .interrupted: keyMessages[tested] = KeyMessage("The test was interrupted.")
             default: break
             }
         }
         switch status {
         case .spoken where index == 0: setStatus("Engine Ready.")
-        // Short on purpose: the reason, and whether the built-in voice took over, are in Recent.
-        case .fellBack, .failed: setStatus("\(engine.label) failed.", error: true)
+        // It was heard, just not with the engine asked for: orange, not red (0.8.0). The reason
+        // is in Recent.
+        case .fellBack where index == 0:
+            setStatus("Spoken with the macOS built-in voice: \(engine.label) didn't work.", warning: true)
+        case .failed: setStatus("\(engine.label) failed.", error: true)
+        // Stop, a new line or Mute: once nothing is playing, back to idle (0.8.0).
+        case .interrupted where !lines.contains(where: { $0.status == .speaking }):
+            setStatus(muted ? "Muted." : "Engine Ready.")
         default: break
         }
     }
 
-    private func setStatus(_ text: String, error: Bool = false) {
+    private func setStatus(_ text: String, error: Bool = false, warning: Bool = false) {
         status = text
         statusIsError = error
+        statusIsWarning = warning && !error
     }
 }
 

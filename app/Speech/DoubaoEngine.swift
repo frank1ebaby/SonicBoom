@@ -36,10 +36,36 @@ struct DoubaoEngine: PCMEngine {
         return try! JSONSerialization.data(withJSONObject: ["event": event, "req_params": params])
     }
 
+    /// Shown when 2.0 rejects a voice. Volcengine answers an unknown voice, or a 3.0 one, with the
+    /// generic code 55000000, so it's a likely cause rather than a certainty (0.8.0).
+    static let voiceHint = "The voice ID may not be one Doubao cloud (2.0) can use: it takes 2.0 and 1.0 voices; for 3.0 voices, switch the engine to Doubao cloud."
+
+    /// A refused handshake: URLSession only reports -1011, so explain the HTTP status (0.8.0).
+    static func handshakeError(status: Int) -> SpeechError {
+        switch status {
+        case 401: return .server("HTTP 401: check the Doubao API key")
+        case 403: return .server("HTTP 403: this key can't use this resource ID or service; check both in the Volcengine console")
+        case 429: return .server("HTTP 429: rate limited")
+        default: return .server("HTTP \(status)")
+        }
+    }
+
     func synthesize(_ text: String, onAudio: @escaping @Sendable (Data) -> Void) async throws {
         let socket = WebSocket.session.webSocketTask(with: makeRequest())
         socket.maximumMessageSize = 16 * 1024 * 1024
         socket.resume()
+        do {
+            try await run(text, on: socket, onAudio: onAudio)
+        } catch SpeechError.transport(let what) {
+            if let status = (socket.response as? HTTPURLResponse)?.statusCode, status != 101 {
+                throw Self.handshakeError(status: status)
+            }
+            throw SpeechError.transport(what)
+        }
+    }
+
+    private func run(_ text: String, on socket: URLSessionWebSocketTask,
+                     onAudio: @escaping @Sendable (Data) -> Void) async throws {
         try await withTaskCancellationHandler {
             defer { socket.cancel(with: .normalClosure, reason: nil) }
             let session = UUID().uuidString
@@ -88,7 +114,9 @@ struct DoubaoEngine: PCMEngine {
             throw SpeechError.protocolError("\(error)")
         }
         if frame.type == .error {
-            throw SpeechError.server("code \(frame.errorCode ?? 0)")
+            let code = frame.errorCode ?? 0
+            if code == 55_000_000 { throw SpeechError.voiceRefused("code 55000000", hint: Self.voiceHint) }
+            throw SpeechError.server("code \(code)")
         }
         return frame
     }

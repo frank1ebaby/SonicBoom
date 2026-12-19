@@ -8,8 +8,8 @@ in **Settings ▸ Updates**.
 
 ### What's New
 
-- Doubao's Seed-TTS 3.0 voices: **Doubao cloud** now uses them, and it's the default engine for
-  new users. Default voice: `multi_female_tuanzi_v3_uranus_bigtts`.
+- Doubao's Seed-TTS 3.0 voices: **Doubao cloud** now uses them. Default voice:
+  `multi_female_tuanzi_v3_uranus_bigtts`.
 - The previous Doubao engine is now **Doubao cloud (2.0)**, for 2.0 and 1.0 voices. If you use it
   today, nothing changes: your engine and voice stay as they are.
 - One Doubao API key works for both. Settings has **Test 3.0** and **Test 2.0**.
@@ -19,8 +19,24 @@ in **Settings ▸ Updates**.
 
 ### Fixes
 
-- When Doubao cloud refuses a voice (often a 2.0 voice ID), it says to switch to Doubao cloud
-  (2.0) instead of just "failed".
+- New installs start on the macOS built-in voice, which needs no key; pick a cloud engine once
+  you've added one.
+- When the macOS voice reads a message because a cloud voice failed, the window says so in orange
+  instead of a red "failed", and the status no longer claims the cloud voice is speaking.
+- The status returns to "Engine Ready." after **Stop** or `boom --stop`.
+- Clearer errors from Doubao: a refused voice says which engine takes it, and a bad key or a
+  service not enabled in the Volcengine console says so instead of "connection failed (-1011)".
+- **Test** in Settings shows its result beside the button, and **Remove Saved … Key** names the
+  provider.
+- Recent notes when a message was over 800 characters and only the short notice was read.
+- The Voice ID field shows the right voice after switching engines while typing in it.
+- macOS voices that macOS lists twice, or with a language added to the name, no longer show as
+  "not installed".
+- **Compact and Pin** keeps its size after **Expand**.
+- A long voice list in **Settings ▸ Voices** scrolls instead of growing off the screen.
+- Settings says a key comes "from your shell", which covers `~/.zshenv` as well as `~/.zshrc`.
+- The README and FAQ explain the Gatekeeper buttons, the administrator prompts on accounts without
+  admin rights, Safari's unzipping, and picking a macOS voice for your language.
 
 ## 0.7.0 (2026-12-19)
 

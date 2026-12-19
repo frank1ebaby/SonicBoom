@@ -272,6 +272,17 @@ func testDoubaoEngine() async {
     do { try await engine.synthesize("x") { _ in }; check(false, "error frame throws") } catch {
         check((error as? SpeechError)?.description == "server error code 3000", "error code reported: \(error)")
     }
+    // 55000000, what 2.0 answers for an unknown or 3.0 voice, points at the voice (0.8.0).
+    server.onMessage = { _, _ in
+        var f = Data([0x11, 0xF0, 0x10, 0x00]); f.append(contentsOf: withUnsafeBytes(of: UInt32(55_000_000).bigEndian, Array.init))
+        f.append(contentsOf: [0, 0, 0, 2, 0x7B, 0x7D]); return [f]
+    }
+    do { try await engine.synthesize("x") { _ in }; check(false, "55000000 throws") } catch {
+        let text = (error as? SpeechError)?.description ?? ""
+        check(text.hasPrefix("code 55000000. The voice ID may not be one Doubao cloud (2.0) can use"), "55000000 explained: \(text)")
+    }
+    check(DoubaoEngine.handshakeError(status: 401).description == "server error HTTP 401: check the Doubao API key"
+          && DoubaoEngine.handshakeError(status: 403).description.contains("resource ID"), "2.0 handshake statuses explained")
 
     // Session finishes without audio → noAudio.
     server.onMessage = { data, _ in
@@ -753,7 +764,7 @@ func testSocketAndBinary(binary: String) async {
     check(r.0 == 3 && r.2.contains("muted"), "muted → exit 3")
     r = await runProcess(boom, ["--status"], env: env)
     check(r.0 == 0 && r.1.contains("muted:  yes") && r.1.contains("engine: cloud"), "--status output")
-    check(r.1.contains("cloud key: saved in Settings") && r.1.contains("deepseek key: from ~/.zshrc"),
+    check(r.1.contains("cloud key: saved in Settings") && r.1.contains("deepseek key: from your shell (~/.zshrc or ~/.zshenv)"),
           "--status shows where each key comes from")
     check(r.1.contains("compact: yes (pinned on top)"), "--status shows compact mode")
     check(r.1.contains("deepseek voices: tide, my_voice") && r.1.contains("cloud voices: (none saved)"),
@@ -868,7 +879,7 @@ func testEngineFactory() {
     check(EngineKind.doubao.label == "Doubao cloud" && EngineKind.cloud.label == "Doubao cloud (2.0)"
           && EngineKind.doubao.defaultVoice == "multi_female_tuanzi_v3_uranus_bigtts"
           && EngineKind.cloud.defaultVoice == "zh_female_vv_uranus_bigtts", "labels and default voices")
-    check(Settings().engine == "doubao", "new settings start on Doubao cloud (3.0)")
+    check(Settings().engine == "say", "new settings start on the macOS voice")
     check(Credentials.isComplete(.doubao, in: ["DOUBAO_API_KEY": "k"]) && Credentials.names(.doubao) == ["DOUBAO_API_KEY"],
           "3.0 uses the Doubao key, no resource ID")
     check((try? EngineFactory.make(.deepseek, voice: "stella", environment: keys)) is DeepSeekEngine, "deepseek")
@@ -887,6 +898,7 @@ func testSayVoices() {
     Eddy (英语（英国）)       en_GB    # Hello! My name is Eddy.
     Eddy (中文（中国大陆）)     zh_CN    # 你好！我叫Eddy。
     Tingting            zh_CN    # 你好！我叫婷婷。
+    Tingting            zh_CN    # 你好！我叫婷婷。
     Bad Daddy	en_US # odd spacing
     no hash here        en_US
     """
@@ -894,6 +906,9 @@ func testSayVoices() {
     check(voices.map(\.name) == ["Albert", "Alice", "Eddy (英语（英国）)", "Eddy (中文（中国大陆）)", "Tingting", "Bad Daddy"],
           "names parsed (\(voices.map(\.name)))")
     check(voices.map(\.locale) == ["en_US", "it_IT", "en_GB", "zh_CN", "zh_CN", "en_US"], "locales parsed")
+    // A voice listed twice is kept once; the language suffix macOS may add is ignored when matching (0.8.0).
+    check(SayRunner.baseName("Tingting (中文（中国大陆）)") == "Tingting" && SayRunner.baseName("Daniel (English (UK))") == "Daniel"
+          && SayRunner.baseName("Daniel") == "Daniel" && SayRunner.baseName("(odd)") == "(odd)", "language suffix dropped")
 
     let sections = SayRunner.sections(voices, preferredLanguages: ["zh-Hans-CN", "en-CN"],
                                       displayLocale: Locale(identifier: "en_US"))

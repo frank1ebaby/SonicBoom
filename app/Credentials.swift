@@ -12,7 +12,8 @@ enum KeySource: String, Codable, Sendable {
     var label: String {
         switch self {
         case .saved: return "saved in Settings"
-        case .shell: return "from ~/.zshrc"
+        // The shell reads ~/.zshenv as well as ~/.zshrc, and either can hold the key (0.8.0).
+        case .shell: return "from your shell (~/.zshrc or ~/.zshenv)"
         case .none: return "not set"
         }
     }

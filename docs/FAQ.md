@@ -6,9 +6,11 @@
 - [I don't have admin rights.](#i-dont-have-admin-rights)
 - [Terminal says `boom: command not found`.](#terminal-says-boom-command-not-found)
 - [How do I check my download?](#how-do-i-check-my-download)
+- [Keychain Access opens Passwords instead.](#keychain-access-opens-passwords-instead)
 
 **Voices and keys**
 - [What happens if a cloud voice fails?](#what-happens-if-a-cloud-voice-fails)
+- [The macOS voice skips Chinese (or another language).](#the-macos-voice-skips-chinese-or-another-language)
 - [Why are there two Doubao engines?](#why-are-there-two-doubao-engines)
 - [Can I keep my keys in `~/.zshrc` instead?](#can-i-keep-my-keys-in-zshrc-instead)
 - [Why does macOS ask for my password after an update?](#why-does-macos-ask-for-my-password-after-an-update)
@@ -57,6 +59,9 @@ open it from there.
 Put Sonic Boom in the **Applications** folder inside your home folder (`~/Applications`; create it
 if it isn't there). It works the same, and it can update itself there.
 
+Allowing it the first time (**Open Anyway**) may still ask for an administrator's name and
+password, and so does moving it into the main **Applications** folder.
+
 ### Terminal says `boom: command not found`.
 
 The `boom` command is a link in `~/.local/bin`. If that folder isn't on your PATH, Sonic Boom shows
@@ -76,12 +81,28 @@ You don't have to. If you want to, each release also has a `SHA256SUMS` file. Pu
 zip and run `shasum -a 256 -c SHA256SUMS`; it should print `OK`. (Updates from inside the app
 check this for you.)
 
+Safari unzips downloads by itself and moves the zip to the Trash. To check it, open the Trash,
+right-click the zip and choose **Put Back** first.
+
+### Keychain Access opens Passwords instead.
+
+Newer macOS offers to open the Passwords app when you open Keychain Access. Choose **Open Keychain
+Access** to get the old window, then search for **Sonic Boom** to see the saved keys.
+
 ## Voices and keys
 
 ### What happens if a cloud voice fails?
 
 If DeepSeek or Doubao fails, or goes quiet for 5 seconds, the message is spoken with the macOS
-voice instead, so nothing is lost.
+voice instead, so nothing is lost. The window says so in orange, and Recent shows why the cloud
+voice didn't work.
+
+### The macOS voice skips Chinese (or another language).
+
+Each macOS voice reads its own language. **System default** may be an English voice that skips
+Chinese words. Pick a voice for the language you send, such as **Tingting** for Chinese, from the
+Voice menu with the macOS built-in voice selected. More voices can be added in **System Settings
+▸ Accessibility ▸ Spoken Content ▸ System Voice ▸ Manage Voices**.
 
 ### Why are there two Doubao engines?
 
@@ -101,6 +122,8 @@ export DOUBAO_RESOURCE_ID="seed-tts-2.0"   # optional
 ```
 
 Keys saved in Settings take priority over `~/.zshrc`. Settings shows which one is in use.
+`~/.zshenv` works too. Sonic Boom reads your shell's settings when it opens, so reopen it after
+changing them.
 
 ### Why does macOS ask for my password after an update?
 
@@ -114,7 +137,8 @@ your password and click **Always Allow** ("Allow" alone asks again at every laun
 ### What can the window do?
 
 - **Type and press Enter** to speak. A new message interrupts the one still playing.
-- **Compact and Pin** shrinks the window to the text box and keeps it above other windows.
+- **Compact and Pin** shrinks the window to the text box and keeps it above other windows, on
+  every desktop. Apps in full screen cover it.
 - **Mute** silences everything, including `boom`, until you unmute.
 - **Recent** shows the last 10 messages, in memory only.
 - Messages can be up to 800 characters.
@@ -204,7 +228,7 @@ accounts on the Mac can't. Messages are capped at 800 characters, and **Mute** s
 1. **Settings ▸ General ▸ Remove** next to the `boom` command.
 2. Quit Sonic Boom and move it to the Trash.
 3. Optional, to remove everything: the folder `~/.sonic-boom`, and the **Sonic Boom** item in
-   Keychain Access (your saved keys).
+   Keychain Access (your saved keys; see [Keychain Access opens Passwords instead](#keychain-access-opens-passwords-instead)).
 
 **Built yourself:** run `scripts/uninstall.sh` from the clone (`--all` also removes settings and
 saved keys).

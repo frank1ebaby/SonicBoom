@@ -38,6 +38,15 @@ enum EngineKind: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// The company behind a cloud engine, for messages about its key.
+    var provider: String {
+        switch self {
+        case .doubao, .cloud: return "Doubao"
+        case .deepseek: return "DeepSeek"
+        case .say: return "macOS"
+        }
+    }
+
     var defaultVoice: String {
         switch self {
         case .doubao: return "multi_female_tuanzi_v3_uranus_bigtts"
