@@ -4,7 +4,7 @@ What's new in each version of Sonic Boom, newest first. Downloads are on the
 [Releases](https://github.com/frank1ebaby/SonicBoom/releases) page; Sonic Boom shows the same notes
 in **Settings ▸ Updates**.
 
-## 0.9.0
+## 0.9.0 (2026-12-20)
 
 ### What's New
 

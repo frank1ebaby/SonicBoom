@@ -115,8 +115,11 @@ own voice list in Settings ▸ Voices.
 
 ### How do I use ElevenLabs?
 
-1. Create an API key in your ElevenLabs account (**Developers ▸ API Keys**), with access to Text
-   to Speech and Voices.
+1. Create an API key in your ElevenLabs account (**Developers ▸ API Keys**). If you restrict its
+   permissions, allow at least:
+   - **Text to Speech: Access**, so Sonic Boom can speak;
+   - **Voices: Read**, so Sonic Boom can find your voices and fill in their names when you add
+     them. Without it, a voice is saved without a name, and you can type one yourself.
 2. Paste it in **Settings ▸ TTS API Providers ▸ ElevenLabs**, click **Save**, then **Test**.
 3. Pick **ElevenLabs** in the window. The default voice is **Bella**.
 
