@@ -109,8 +109,8 @@ Voice menu with the macOS built-in voice selected. More voices can be added in *
 ### Why are there two Doubao engines?
 
 Volcengine's 3.0 voices and its older 2.0 and 1.0 voices use different APIs, and their voice IDs
-don't mix. **Doubao** only supports 3.0 voices. To use the legacy 2.0 and 1.0 voices, switch
-the engine to **Doubao (2.0)**. One Doubao API key works for both, and each engine keeps its
+don't mix. **Doubao** only supports 3.0 voices. To use the older 2.0 and 1.0 voices, switch
+the engine to **Doubao (legacy)**. One Doubao API key works for both, and each engine keeps its
 own voice list in Settings ▸ Voices.
 
 ### How do I use ElevenLabs?

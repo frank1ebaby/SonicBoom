@@ -182,11 +182,13 @@ enum ElevenLabsVoices {
     static let base = URL(string: "https://api.elevenlabs.io/v1/voices")!
 
     enum LookupError: Error, Equatable {
-        case badKey, notFound, failed(String)
+        case badKey, noVoicesPermission, notFound, failed(String)
 
         var message: String {
             switch self {
-            case .badKey: return "ElevenLabs didn't accept the API key."
+            // A refused lookup is usually a key without Voices: Read; speaking may still work (0.9.1).
+            case .badKey: return "ElevenLabs refused the lookup: check the key, and that it has Voices: Read access."
+            case .noVoicesPermission: return "This ElevenLabs key can't read voices: give it Voices: Read access, or type a name yourself."
             case .notFound: return "ElevenLabs has no voice with that ID for your account."
             case .failed(let what): return "Couldn't reach ElevenLabs (\(what))."
             }
@@ -213,16 +215,23 @@ enum ElevenLabsVoices {
         return name.isEmpty ? nil : String(name.prefix(VoiceNames.maxLength))
     }
 
+    /// What an answer means: the name, or why there isn't one.
+    static func result(status: Int, data: Data) -> Result<String?, LookupError> {
+        switch status {
+        case 200: return .success(name(from: data.prefix(1_000_000)))
+        case 401, 403:
+            // ElevenLabs names a missing permission in the answer (e.g. "missing_permissions").
+            let body = String(decoding: data.prefix(10_000), as: UTF8.self).lowercased()
+            return .failure(body.contains("permission") ? .noVoicesPermission : .badKey)
+        case 400, 404, 422: return .failure(.notFound)
+        default: return .failure(.failed("HTTP \(status)"))
+        }
+    }
+
     static func lookup(_ id: String, apiKey: String, base: URL = base) async -> Result<String?, LookupError> {
         do {
             let (data, response) = try await WebSocket.session.data(for: request(id, apiKey: apiKey, base: base))
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            switch status {
-            case 200: return .success(name(from: data.prefix(1_000_000)))
-            case 401, 403: return .failure(.badKey)
-            case 400, 404, 422: return .failure(.notFound)
-            default: return .failure(.failed("HTTP \(status)"))
-            }
+            return result(status: (response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
         } catch {
             let ns = error as NSError
             return .failure(.failed("\(ns.domain) \(ns.code)"))

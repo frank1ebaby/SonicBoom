@@ -25,7 +25,7 @@ or copy it into your agent's skills folder.
 | **macOS built-in voice** (`say`) | Works out of the box | Free |
 | **DeepSeek** | An API key | Billed by DeepSeek |
 | **ElevenLabs**: Flash v2.5 and Multilingual v2 | An API key (the free tier works) | Billed by ElevenLabs |
-| **Doubao** (Volcengine): 3.0 voices, and 2.0 with Doubao (2.0) | An API key | Billed by Volcengine |
+| **Doubao** (Volcengine): 3.0 voices, and older ones with Doubao (legacy) | An API key | Billed by Volcengine |
 | *More providers on the way* | | |
 
 The macOS voice works with no setup. For better voices, Sonic Boom has built-in support for cloud
@@ -33,6 +33,10 @@ TTS APIs. These APIs are optimised and field-tested for low latency, with bidire
 streaming enabled.
 
 **Cloud APIs are billed: they will cost you money.**
+
+You are encouraged to create a separate API key just for Sonic Boom, and where the provider allows
+it, grant necessary access only. Revoking it doesn't break any of your other tools, and billing
+shows what Sonic Boom used.
 
 ## Installation
 
