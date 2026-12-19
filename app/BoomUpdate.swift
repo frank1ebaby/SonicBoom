@@ -11,7 +11,11 @@
 //
 // The old copy only knows where the repository is and to run install.sh, so later versions can
 // change how they build without breaking updates. No confirmation, like `brew upgrade`.
+//
+// 0.7.0: a release copy (the signed zip from GitHub Releases) updates from the release zip instead,
+// with no build tools needed: see ReleaseUpdate.swift. This file keeps the source-copy path.
 
+import AppKit
 import Foundation
 
 enum BoomUpdate {
@@ -37,6 +41,7 @@ enum BoomUpdate {
         guard let app = BoomCLI.appBundleURL(), let current = BoomCLI.appVersion() else {
             return fail("couldn't find the Sonic Boom app this boom belongs to")
         }
+        if Distribution.kind(of: app) == .release { return runRelease(app: app, current: current, environment: env) }
         guard let location = location(of: app, environment: env) else {
             return fail("boom --update updates an installed Sonic Boom (in /Applications or ~/Applications); "
                         + "this one is at \(app.path). Install it with scripts/install.sh instead.")
@@ -89,6 +94,49 @@ enum BoomUpdate {
         }
         say("Updated to \(latest).")
         return 0
+    }
+
+    // MARK: A release copy (0.7.0)
+
+    /// Downloads and checks the release zip (ReleaseUpdate), quits a running app just before the swap
+    /// and opens the new one afterwards.
+    static func runRelease(app: URL, current: String, environment env: [String: String]) -> Int32 {
+        say("Checking for the latest Sonic Boom release…")
+        // Tests run against a stand-in app; never quit or open the real one then.
+        let manageApp = env["SONIC_BOOM_INSTALL_TEST"] != "1"
+        var wasRunning = false
+        let result = ReleaseUpdate.run(app: app, currentVersion: current, environment: env, say: say) {
+            if manageApp { wasRunning = quitRunningApp() }
+        }
+        switch result {
+        case .failure(let error):
+            if wasRunning { reopen(app) }
+            return fail("\(error). Nothing was changed.")
+        case .success(.upToDate(let version)):
+            say("Sonic Boom \(version) is up to date.")
+            return 0
+        case .success(.updated(let version)):
+            if wasRunning { reopen(app) }
+            say("Updated to \(version).")
+            return 0
+        }
+    }
+
+    /// Asks a running Sonic Boom to quit and waits for it (up to 10 s). True if one was running.
+    static func quitRunningApp() -> Bool {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.sonicBoomID)
+            .filter { $0.processIdentifier != getpid() }
+        guard !running.isEmpty else { return false }
+        running.forEach { $0.terminate() }
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline, running.contains(where: { !$0.isTerminated }) {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return true
+    }
+
+    static func reopen(_ app: URL) {
+        run("/usr/bin/open", ["-g", app.path], env: ProcessInfo.processInfo.environment, quiet: true)
     }
 
     // MARK: Helpers
@@ -145,7 +193,7 @@ enum BoomUpdate {
     }
 
     /// Prints a line and flushes it, so it lands in order with git's and install.sh's output.
-    private static func say(_ line: String) {
+    static func say(_ line: String) {
         print(line)
         fflush(stdout)
     }

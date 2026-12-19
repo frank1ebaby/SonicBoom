@@ -24,9 +24,10 @@ enum Credentials {
     static let deepSeekAPIKey = "DEEPSEEK_API_KEY"
 
     /// Every variable the app reads from the user's shell; the rest of ~/.zshrc's environment is
-    /// dropped as it is read (security checklist 1.3).
+    /// dropped as it is read (security checklist 1.3). PATH (not a secret) tells Settings whether
+    /// ~/.local/bin, where the boom command goes, is on it (0.7.0).
     static let shellVariables: Set<String> = [doubaoAPIKey, doubaoResourceID, deepSeekAPIKey,
-                                              Updates.offVariable]
+                                              Updates.offVariable, "PATH"]
 
     /// The engines that need a key.
     static let cloudEngines: [EngineKind] = [.cloud, .deepseek]

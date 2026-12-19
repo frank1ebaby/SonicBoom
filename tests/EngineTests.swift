@@ -756,7 +756,8 @@ func testSayVoices() {
 func testCredentials() {
     section("Credentials")
     check(Credentials.shellVariables == ["DOUBAO_API_KEY", "DOUBAO_RESOURCE_ID", "DEEPSEEK_API_KEY",
-                                         "SONIC_BOOM_NO_UPDATE_CHECK"], "only Sonic Boom's variables are read from the shell")
+                                         "SONIC_BOOM_NO_UPDATE_CHECK", "PATH"],
+          "only Sonic Boom's variables (and PATH, for the boom command hint) are read from the shell")
     func payload(_ entries: [String]) -> Data {
         var d = Data("noise\u{0}__SONIC_BOOM_ENV_BEGIN__\u{0}".utf8)
         for e in entries { d.append(Data(e.utf8)); d.append(0) }
@@ -766,7 +767,7 @@ func testCredentials() {
     let parsed = ShellEnvironment.parse(payload(["GITHUB_TOKEN=ghp-secret", "DOUBAO_API_KEY=k=1", "PATH=/bin",
                                                  "AWS_SECRET_ACCESS_KEY=aws", "SONIC_BOOM_NO_UPDATE_CHECK=1"]),
                                         keeping: Credentials.shellVariables)
-    check(parsed == ["DOUBAO_API_KEY": "k=1", "SONIC_BOOM_NO_UPDATE_CHECK": "1"],
+    check(parsed == ["DOUBAO_API_KEY": "k=1", "SONIC_BOOM_NO_UPDATE_CHECK": "1", "PATH": "/bin"],
           "shell: other secrets dropped, ours kept (\(parsed?.keys.sorted() ?? []))")
     check(ShellEnvironment.parse(payload(["GITHUB_TOKEN=x"]), keeping: Credentials.shellVariables) == [:],
           "shell read but nothing of ours → empty, not a failure")
@@ -1042,6 +1043,138 @@ func testUpdates() async {
     check(FileManager.default.fileExists(atPath: keep.path), "only its own temp folders are removed")
 }
 
+func linkOK(_ r: Result<Void, BoomLink.LinkError>) -> Bool { if case .success = r { return true }; return false }
+func linkError(_ r: Result<Void, BoomLink.LinkError>) -> BoomLink.LinkError? { if case .failure(let e) = r { return e }; return nil }
+
+func testDistribution() {
+    section("Copy kind and the boom link (0.7.0)")
+    let root = tempFolder("boom-dist")
+    let fm = FileManager.default
+    func makeApp(_ folder: String, release: Bool) -> URL {
+        let app = root.appendingPathComponent(folder).appendingPathComponent("Sonic Boom.app")
+        try? fm.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        var info: [String: Any] = ["CFBundleIdentifier": "io.github.frank1ebaby.sonic-boom"]
+        if release { info[Distribution.infoKey] = "release" }
+        (info as NSDictionary).write(to: app.appendingPathComponent("Contents/Info.plist"), atomically: true)
+        fm.createFile(atPath: app.appendingPathComponent("Contents/MacOS/SonicBoom").path, contents: Data())
+        return app
+    }
+    let a = makeApp("A", release: true), b = makeApp("B", release: false)
+    check(Distribution.kind(of: a) == .release && Distribution.kind(of: b) == .source, "kind from Info.plist")
+    check(Distribution.kind(of: root.appendingPathComponent("missing.app")) == .source, "no Info.plist → source")
+    check(Distribution.isTemporaryLocation(URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/ABC/d/Sonic Boom.app"))
+          && Distribution.isTemporaryLocation(URL(fileURLWithPath: "/Volumes/Sonic Boom/Sonic Boom.app"))
+          && !Distribution.isTemporaryLocation(URL(fileURLWithPath: "/Applications/Sonic Boom.app")),
+          "translocated and /Volumes paths are temporary")
+
+    let home = root.appendingPathComponent("home").path
+    let link = BoomLink.path(home: home)
+    check(BoomLink.status(app: a, home: home) == .missing, "no link → missing")
+    check(linkOK(BoomLink.remove(app: a, home: home)), "removing a missing link is fine")
+    check(linkOK(BoomLink.install(app: a, home: home)), "install makes ~/.local/bin and the link")
+    check((try? fm.destinationOfSymbolicLink(atPath: link)) == BoomLink.target(app: a), "link points at A's executable")
+    check(BoomLink.status(app: a, home: home) == .installed, "A sees it as installed")
+    if case .otherCopy = BoomLink.status(app: b, home: home) { check(true, "") } else { check(false, "B sees another copy") }
+    check(linkOK(BoomLink.install(app: b, home: home)) && BoomLink.status(app: b, home: home) == .installed,
+          "Use This Copy repoints it at B")
+    check(!fm.fileExists(atPath: BoomLink.folder(home: home) + "/.boom.\(getpid()).tmp"), "no temp link left behind")
+    check(linkOK(BoomLink.remove(app: a, home: home)) && BoomLink.status(app: a, home: home) == .missing,
+          "remove takes away our link (even one to another copy)")
+    let translocated = URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/ABC/d/Sonic Boom.app")
+    check(linkError(BoomLink.install(app: translocated, home: home)) == .temporaryLocation
+          && BoomLink.status(app: a, home: home) == .missing, "never links to a temporary location")
+
+    // Something else's boom: a file, and a link elsewhere. Never replaced or removed.
+    fm.createFile(atPath: link, contents: Data("#!/bin/sh\n".utf8))
+    check(BoomLink.status(app: a, home: home) == .foreign, "a plain file is foreign")
+    check(linkError(BoomLink.install(app: a, home: home)) == .notOurs && linkError(BoomLink.remove(app: a, home: home)) == .notOurs,
+          "a foreign file is left alone")
+    check((try? String(contentsOfFile: link, encoding: .utf8)) == "#!/bin/sh\n", "…and unchanged")
+    try? fm.removeItem(atPath: link)
+    try? fm.createSymbolicLink(atPath: link, withDestinationPath: "/opt/homebrew/bin/boom")
+    check(BoomLink.status(app: a, home: home) == .foreign
+          && linkError(BoomLink.install(app: a, home: home)) == .notOurs
+          && (try? fm.destinationOfSymbolicLink(atPath: link)) == "/opt/homebrew/bin/boom", "a foreign link is left alone")
+    try? fm.removeItem(atPath: link)
+
+    check(BoomLink.isOnPath("/usr/bin:\(home)/.local/bin:/bin", home: home), "PATH with ~/.local/bin")
+    check(BoomLink.isOnPath("$HOME/.local/bin:/bin", home: home) && BoomLink.isOnPath("\(home)/.local/bin/", home: home),
+          "$HOME and trailing slash spellings")
+    check(!BoomLink.isOnPath("/usr/bin:/bin", home: home) && !BoomLink.isOnPath(nil, home: home)
+          && !BoomLink.isOnPath("\(home)/.local/binx", home: home), "PATH without it")
+    check(BoomLink.pathCommand == #"echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc"#, "the PATH line")
+
+    var settings = Settings()
+    check(!settings.boomPromptAnswered, "the boom offer hasn't been answered by default")
+    settings.boomPromptAnswered = true
+    let data = try! JSONEncoder().encode(settings)
+    check((try? JSONDecoder().decode(Settings.self, from: data))?.boomPromptAnswered == true, "the answer round-trips")
+    check((try? JSONDecoder().decode(Settings.self, from: Data("{}".utf8)))?.boomPromptAnswered == false,
+          "older settings.json files read as not answered")
+}
+
+func testReleaseUpdate(binary: String) {
+    section("Release updates (0.7.0)")
+    let sha = String(repeating: "ab", count: 32)
+    let json = """
+    {"tag_name": "v0.7.1", "assets": [
+      {"name": "Sonic-Boom-0.7.1.zip", "size": 1234, "digest": "sha256:\(sha.uppercased())",
+       "browser_download_url": "https://github.com/frank1ebaby/SonicBoom/releases/download/v0.7.1/Sonic-Boom-0.7.1.zip"},
+      {"name": "SHA256SUMS", "size": 90,
+       "browser_download_url": "https://github.com/frank1ebaby/SonicBoom/releases/download/v0.7.1/SHA256SUMS"},
+      {"name": "broken"}
+    ]}
+    """
+    let release = ReleaseUpdate.release(from: Data(json.utf8))
+    check(release?.tag == "v0.7.1" && release?.version == "0.7.1", "release tag and version")
+    check(release?.assets.count == 2, "assets without a name or URL are skipped")
+    check(release?.assets.first?.sha256 == sha && release?.assets.first?.size == 1234, "GitHub's digest, lowercased")
+    check(release?.assets.last?.sha256 == nil, "no digest → nil")
+    check(ReleaseUpdate.release(from: Data(#"{"tag_name": "v1.0-beta"}"#.utf8)) == nil
+          && ReleaseUpdate.release(from: Data("nope".utf8)) == nil, "unusable answers")
+    check(ReleaseUpdate.assetName("0.7.1") == "Sonic-Boom-0.7.1.zip", "zip name")
+
+    let ours = URL(string: "https://github.com/frank1ebaby/SonicBoom/releases/download/v0.7.1/x.zip")!
+    check(ReleaseUpdate.isAllowedDownload(ours, environment: [:]), "our release downloads are allowed")
+    for bad in ["https://github.com/someone/SonicBoom/releases/download/v0.7.1/x.zip",
+                "http://github.com/frank1ebaby/SonicBoom/releases/download/v0.7.1/x.zip",
+                "https://github.com/frank1ebaby/SonicBoom/releases/download.evil.com/x.zip",
+                "https://evil.com/https://github.com/frank1ebaby/SonicBoom/releases/download/x.zip"] {
+        check(!ReleaseUpdate.isAllowedDownload(URL(string: bad)!, environment: [:]), "refused: \(bad)")
+    }
+    let file = URL(fileURLWithPath: "/tmp/x.zip")
+    check(!ReleaseUpdate.isAllowedDownload(file, environment: [:])
+          && ReleaseUpdate.isAllowedDownload(file, environment: ["SONIC_BOOM_UPDATE_TEST": "1"]), "file:// only in test mode")
+
+    let sums = "\(sha)  Sonic-Boom-0.7.1.zip\n\(String(repeating: "cd", count: 32)) *other.zip\nbad line\n"
+    check(ReleaseUpdate.checksum(for: "Sonic-Boom-0.7.1.zip", in: sums) == sha, "SHA256SUMS lookup")
+    check(ReleaseUpdate.checksum(for: "other.zip", in: sums) == String(repeating: "cd", count: 32), "binary-mode * prefix")
+    check(ReleaseUpdate.checksum(for: "missing.zip", in: sums) == nil
+          && ReleaseUpdate.checksum(for: "x", in: "zz  x") == nil, "missing or malformed → nil")
+    check(ReleaseUpdate.sha256(Data("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+          "SHA-256")
+
+    // A self-built (ad-hoc) copy never accepts a replacement: it has no certificate to match.
+    if !binary.isEmpty {
+        let app = URL(fileURLWithPath: binary).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        check(ReleaseUpdate.signatureProblem(new: app, current: app) == "this copy isn't certificate-signed",
+              "ad-hoc copies refuse every update zip")
+        let result = ReleaseUpdate.run(app: app, currentVersion: "0.0.1", environment: [:])
+        check(result == .failure(.notRelease), "a source copy is sent to the source update")
+    }
+    let root = tempFolder("boom-staging")
+    let staging = ReleaseUpdate.makeStaging(in: root)
+    check(staging?.lastPathComponent.hasPrefix(".sonic-boom-update.") == true
+          && staging?.deletingLastPathComponent().standardizedFileURL.path == root.standardizedFileURL.path,
+          "staging folder beside the app")
+    if let staging {
+        ReleaseUpdate.removeStaging(root)   // not a staging folder: refused
+        check(FileManager.default.fileExists(atPath: root.path), "removeStaging refuses other folders")
+        ReleaseUpdate.removeStaging(staging)
+        check(!FileManager.default.fileExists(atPath: staging.path), "removeStaging removes its own")
+    }
+}
+
 func testMigration() {
     section("Migration from 0.2.0's ~/Library files")
     let fm = FileManager.default
@@ -1111,6 +1244,8 @@ struct EngineTests {
         testHomeAndSettings()
         testLogRotation()
         testMigration()
+        testDistribution()
+        testReleaseUpdate(binary: binary)
         await testUpdates()
         await testDoubaoEngine()
         await testDeepSeekEngine()

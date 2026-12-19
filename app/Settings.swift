@@ -18,6 +18,8 @@ struct Settings: Codable, Equatable, Sendable {
     var compactFrame: String?
     /// Check GitHub for a newer release once a day (0.5.1). SONIC_BOOM_NO_UPDATE_CHECK=1 also turns it off.
     var checkForUpdates = true
+    /// The first-launch "Install the boom command?" question was answered (either way) (0.7.0).
+    var boomPromptAnswered = false
 
     init() {}
 
@@ -31,6 +33,7 @@ struct Settings: Codable, Equatable, Sendable {
         windowFrame = try c.decodeIfPresent(String.self, forKey: .windowFrame)
         compactFrame = try c.decodeIfPresent(String.self, forKey: .compactFrame)
         checkForUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? checkForUpdates
+        boomPromptAnswered = try c.decodeIfPresent(Bool.self, forKey: .boomPromptAnswered) ?? boomPromptAnswered
         // 0.3.4 saved "keepOnTop"; Compact and Pin replaced it.
         let legacy = try decoder.container(keyedBy: LegacyKeys.self)
         compact = try c.decodeIfPresent(Bool.self, forKey: .compact)

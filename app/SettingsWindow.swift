@@ -298,12 +298,13 @@ struct VoicesSettings: View {
     }
 }
 
-/// Settings ▸ General (0.5.1): the daily update check.
+/// Settings ▸ General: the boom command (0.7.0) and updates (0.5.1).
 struct GeneralSettings: View {
     @EnvironmentObject private var model: BoomModel
 
     var body: some View {
         Form {
+            boomSection
             Section {
                 Toggle("Check for updates once a day", isOn: $model.checkForUpdates)
                     .disabled(model.updatesOffByEnvironment)
@@ -321,6 +322,20 @@ struct GeneralSettings: View {
                             .textSelection(.enabled)
                     }
                 }
+                if model.updatesInApp, let v = Updates.available(model.updateCache, current: model.currentVersion) {
+                    HStack {
+                        Button("Update Now") { Task { await model.updateNow() } }
+                            .disabled(model.isUpdating || model.isTemporaryLocation)
+                            .help("Downloads \(v), checks its signature, and restarts Sonic Boom.")
+                        if model.isUpdating { ProgressView().controlSize(.small) }
+                        Text(model.updateProgress ?? "Sonic Boom \(v) is available.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                } else if model.updatesInApp, let progress = model.updateProgress {
+                    Text(progress).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                }
                 LabeledContent("Installed version", value: model.currentVersion)
                 LabeledContent("Last checked", value: lastChecked)
             } header: {
@@ -334,6 +349,74 @@ struct GeneralSettings: View {
         .formStyle(.grouped)
         .frame(width: 540)
         .fixedSize(horizontal: false, vertical: true)
+        .onAppear { model.refreshBoomLink() }
+    }
+
+    /// The boom command: its link, and the buttons that make, fix or remove it.
+    private var boomSection: some View {
+        Section {
+            if model.isTemporaryLocation {
+                Text(Distribution.moveToApplicationsMessage)
+                    .font(.callout).foregroundStyle(.red)
+            }
+            HStack {
+                Text(linkStatus)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                Spacer()
+                switch model.boomLinkStatus {
+                case .missing:
+                    Button("Install") { model.installBoomCommand() }
+                        .disabled(model.isTemporaryLocation)
+                case .otherCopy:
+                    Button("Use This Copy") { model.installBoomCommand() }
+                        .disabled(model.isTemporaryLocation)
+                        .help("Points boom at this Sonic Boom instead.")
+                    Button("Remove") { model.removeBoomCommand() }
+                case .installed:
+                    Button("Remove") { model.removeBoomCommand() }
+                        .help("Removes the boom link. The app stays.")
+                case .foreign:
+                    EmptyView()
+                }
+            }
+            if model.boomLinkStatus == .installed, !model.boomOnPath {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("~/.local/bin isn't on your shell's PATH. Run this once in Terminal, then open a new window:")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Text(BoomLink.pathCommand)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                        Spacer()
+                        Button("Copy") { model.copyPathCommand() }
+                            .controlSize(.small)
+                    }
+                }
+            }
+            if let message = model.boomLinkMessage {
+                Text(message)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            Text("boom command")
+        } footer: {
+            Text("boom speaks from Terminal and agents: boom \"Done!\". It is a link at \(model.boomLinkPath) to this app.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var linkStatus: String {
+        switch model.boomLinkStatus {
+        case .installed: return "Installed at \(model.boomLinkPath)"
+        case .missing: return "Not installed"
+        case .otherCopy(let target): return "Points at another copy: \(target)"
+        case .foreign: return "\(model.boomLinkPath) belongs to something else; left alone."
+        }
     }
 
     private var lastChecked: String {
@@ -345,7 +428,10 @@ struct GeneralSettings: View {
         if model.updatesOffByEnvironment {
             return "Turned off by \(Updates.offVariable) in your environment. Check Now still works."
         }
+        let how = model.updatesInApp
+            ? "update with Update Now (or \(BoomModel.updateCommand) in Terminal)."
+            : "this copy was built from source, so update it by running \(BoomModel.updateCommand) in Terminal."
         return "Sonic Boom asks GitHub for the latest release, nothing else is sent. When there's a newer one, "
-            + "the window and boom tell you; update by running \(BoomModel.updateCommand) in Terminal."
+            + "the window and boom tell you; " + how
     }
 }

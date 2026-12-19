@@ -104,6 +104,15 @@ final class BoomModel: ObservableObject {
     /// The latest manual check's result, shown in Settings ▸ General.
     @Published var updateCheckMessage: String?
     @Published var isCheckingForUpdates = false
+    /// How this copy was installed (0.7.0): a release copy updates itself, a self-built one from source.
+    let copyKind = Distribution.kind(of: Bundle.main.bundleURL)
+    /// The `boom` command link, as last looked at (Settings ▸ General).
+    @Published var boomLinkStatus: BoomLink.Status = .missing
+    /// The last install/remove result, shown under the status.
+    @Published var boomLinkMessage: String?
+    /// "Update Now" (release copies): running, and what it is doing or why it stopped.
+    @Published var isUpdating = false
+    @Published var updateProgress: String?
 
     /// Bumped to ask the text box to take keyboard focus.
     @Published private(set) var focusRequest = 0
@@ -160,6 +169,7 @@ final class BoomModel: ObservableObject {
         Task { await loadCredentials() }
         Task { await loadSayVoices() }
         Task { await runUpdateChecks() }
+        Task { await offerBoomCommandIfNeeded() }
     }
 
     private func loadSayVoices() async {

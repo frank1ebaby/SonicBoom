@@ -1,5 +1,7 @@
 // The app's side of updates (0.5.1): the daily check, what `boom` and the window are told, and the
 // app menu's "Check for Updates…". The rules themselves are in Updates.swift.
+// 0.7.0: a release copy updates itself ("Update Now", ReleaseUpdate.swift); a self-built copy is
+// told to run boom --update.
 
 import AppKit
 
@@ -9,6 +11,14 @@ extension BoomModel {
     }
 
     static let updateCommand = "boom --update"
+
+    /// A release copy updates from inside the app; a self-built one with boom --update.
+    var updatesInApp: Bool { copyKind == .release }
+
+    /// How to get a newer version, for messages.
+    var howToUpdate: String {
+        updatesInApp ? "Click Update Now in Settings ▸ General." : "Run \(Self.updateCommand) in Terminal."
+    }
 
     var updateCacheURL: URL { Updates.cacheURL(home: home) }
 
@@ -55,7 +65,7 @@ extension BoomModel {
         setUpdateCache(cache)
         switch result {
         case .upToDate: updateCheckMessage = "Sonic Boom \(currentVersion) is up to date."
-        case .available(let v): updateCheckMessage = "Sonic Boom \(v) is available. Run \(Self.updateCommand) in Terminal."
+        case .available(let v): updateCheckMessage = "Sonic Boom \(v) is available. \(howToUpdate)"
         case .failed(let why): updateCheckMessage = "Couldn't check: \(why)."
         }
         return result
@@ -76,15 +86,68 @@ extension BoomModel {
         case .available(let v):
             if updateCache.dismissed == v { undismiss() }
             alert.messageText = "Sonic Boom \(v) is available."
-            alert.informativeText = "You have \(currentVersion). To update, run this in Terminal:\n\n\(Self.updateCommand)"
-            alert.addButton(withTitle: "Copy Command")
-            alert.addButton(withTitle: "OK")
+            if updatesInApp {
+                alert.informativeText = "You have \(currentVersion). Sonic Boom will download the new version, "
+                    + "check its signature, and restart."
+                alert.addButton(withTitle: "Update Now")
+                alert.addButton(withTitle: "Later")
+            } else {
+                alert.informativeText = "You have \(currentVersion). To update, run this in Terminal:\n\n\(Self.updateCommand)"
+                alert.addButton(withTitle: "Copy Command")
+                alert.addButton(withTitle: "OK")
+            }
         case .failed(let why):
             alert.messageText = "Couldn't check for updates."
             alert.informativeText = why.prefix(1).uppercased() + why.dropFirst() + "."
         }
         NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn, case .available = result { copyUpdateCommand() }
+        guard alert.runModal() == .alertFirstButtonReturn, case .available = result else { return }
+        if updatesInApp { await updateNow() } else { copyUpdateCommand() }
+    }
+
+    /// "Update Now" (release copies): download, check and swap in the new version, then restart.
+    /// On failure nothing is changed and the reason shows in updateProgress.
+    func updateNow() async {
+        guard updatesInApp, !isUpdating else { return }
+        isUpdating = true
+        updateProgress = "Checking for the latest release…"
+        let app = appURL, current = currentVersion, env = ProcessInfo.processInfo.environment
+        let result = await Task.detached {
+            ReleaseUpdate.run(app: app, currentVersion: current, environment: env, say: { line in
+                Task { @MainActor in BoomModel.shared.updateProgress = line }
+            })
+        }.value
+        isUpdating = false
+        switch result {
+        case .success(.upToDate(let v)):
+            updateProgress = "Sonic Boom \(v) is up to date."
+        case .success(.updated(let v)):
+            updateProgress = "Updated to \(v). Restarting…"
+            relaunch()
+        case .failure(let error):
+            let why = "\(error)"
+            updateProgress = "Couldn't update: \(why). Nothing was changed."
+            let alert = NSAlert()
+            alert.messageText = "Couldn't update Sonic Boom."
+            alert.informativeText = why.prefix(1).uppercased() + why.dropFirst() + ". Nothing was changed."
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
+    }
+
+    /// Quits, and opens the (new) app at the same path once this process is gone.
+    private func relaunch() {
+        let waiter = Process()
+        waiter.executableURL = URL(fileURLWithPath: "/bin/sh")
+        waiter.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open \"$2\"",
+                            "sh", String(getpid()), appURL.path]
+        waiter.standardOutput = FileHandle.nullDevice
+        waiter.standardError = FileHandle.nullDevice
+        do { try waiter.run() } catch {
+            updateProgress = "Updated. Quit and reopen Sonic Boom to finish."
+            return
+        }
+        NSApp.terminate(nil)
     }
 
     /// The bar's "Later": hide it until a newer version than this one.
