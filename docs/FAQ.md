@@ -15,6 +15,8 @@
 **Using it**
 - [What can the window do?](#what-can-the-window-do)
 - [What can `boom` do?](#what-can-boom-do)
+- [How do I make my agent speak every reply?](#how-do-i-make-my-agent-speak-every-reply)
+- [How should my agent talk when it's being heard?](#how-should-my-agent-talk-when-its-being-heard)
 - [My agent's replies are full of markdown and code. Will that sound odd?](#my-agents-replies-are-full-of-markdown-and-code-will-that-sound-odd)
 
 **Updates, privacy, uninstalling**
@@ -121,6 +123,31 @@ boom --help                        # everything else
 ```
 
 `boom` opens Sonic Boom in the background if it isn't running.
+
+### How do I make my agent speak every reply?
+
+Use your agent harness's **stop hook** (Claude Code calls it a Stop hook, Codex has `notify`): a
+command it runs each time the agent finishes a turn. Have it send the agent's reply to `boom`.
+
+**Speak only the final reply.** While it works, an agent prints a lot along the way: progress
+notes for you, or reminders to itself. None of that needs to be heard. The final reply of a turn
+is almost always the one meant to tell you something, so that's the one to speak. Claude Code
+and Codex hand the hook that final reply directly; elsewhere, take the last reply from the
+session's history.
+
+Then [tell your agent it's in a conversation](#how-should-my-agent-talk-when-its-being-heard).
+
+### How should my agent talk when it's being heard?
+
+Like a person in a casual conversation, not like a document. A few ideas to put in its
+instructions:
+
+- Every reply is read aloud, so use plain spoken sentences, and keep it to a few.
+- No markdown: no headings, lists, tables or code blocks.
+- Don't say code, commands, file paths, links or emoji; describe what they are instead.
+- Do the work first, then say the result. Don't narrate each step.
+- Put anything long (reports, research, lists of results) in a file, then say where it is and
+  what's in it.
 
 ### My agent's replies are full of markdown and code. Will that sound odd?
 

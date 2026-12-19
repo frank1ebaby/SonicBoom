@@ -74,7 +74,9 @@ Keys are kept in your macOS Keychain, never in a file.
 ## Making your agent talk
 
 The general approach is to set up a **stop hook** in your agent harness that sends the agent's
-final reply to `boom`.
+final reply to `boom`, and to tell your agent it's talking, not writing. The FAQ has
+[how to set up the hook](docs/FAQ.md#how-do-i-make-my-agent-speak-every-reply) and
+[tips on how agents should talk](docs/FAQ.md#how-should-my-agent-talk-when-its-being-heard).
 
 For computer-use agents, tell them to use the Sonic Boom window: type the reply, press Enter.
 **Compact and Pin** keeps the window small and always in view.
