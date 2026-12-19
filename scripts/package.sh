@@ -6,9 +6,10 @@
 #   scripts/package.sh --identity NAME       sign with another code-signing identity
 #   scripts/package.sh --keychain PATH       look for the identity in that keychain (tests)
 #
-# Writes dist/Sonic-Boom-<version>.zip and dist/SHA256SUMS, then prints the command that publishes
-# them. Publishing is a separate step. Needs an Apple Silicon Mac, a clean working tree, and HEAD
-# exactly at the tag v<version> matching app/Info.plist. The only thing it deletes is its own dist/.
+# Writes dist/Sonic-Boom-<version>.zip, dist/SHA256SUMS and dist/release-notes.md (the version's
+# section of CHANGELOG.md), then prints the command that publishes them. Publishing is a separate
+# step. Needs an Apple Silicon Mac, a clean working tree, HEAD exactly at the tag v<version> matching
+# app/Info.plist, and a "## <version>" section in CHANGELOG.md. The only thing it deletes is its own dist/.
 set -euo pipefail
 
 usage() { echo "Usage: scripts/package.sh [--identity NAME] [--keychain PATH]"; }
@@ -37,6 +38,12 @@ TAGS="$(git -C "$ROOT" tag --points-at HEAD)"
 grep -qx "v$VERSION" <<<"$TAGS" || stop "HEAD isn't tagged v$VERSION (app/Info.plist says $VERSION). Check out the release tag first."
 FIND=(security find-identity -p codesigning)
 [[ -n "$KEYCHAIN" ]] && FIND+=("$KEYCHAIN")
+# The release notes: this version's CHANGELOG.md section, from its "## <version>" heading to the
+# next "## " heading, without the heading itself.
+NOTES="$(awk -v v="$VERSION" '
+    /^## / { if (found) exit; split($2, a, " "); if (a[1] == v) { found = 1; next } }
+    found { print }' "$ROOT/CHANGELOG.md" 2>/dev/null | sed -e '/./,$!d')"
+[[ -n "${NOTES//[[:space:]]/}" ]] || stop "CHANGELOG.md has no section for $VERSION (a \"## $VERSION\" heading)."
 "${FIND[@]}" 2>/dev/null | grep -qF "\"$IDENTITY\"" || stop "no code-signing identity named \"$IDENTITY\"$([[ -n "$KEYCHAIN" ]] && echo " in $KEYCHAIN")."
 
 # 2. A fresh dist/ (only this exact folder is ever removed), then build.
@@ -62,10 +69,11 @@ ZIP="Sonic-Boom-$VERSION.zip"
 ditto -c -k --keepParent "$APP" "$DIST/$ZIP"
 rm -rf -- "$DIST/stage"
 (cd "$DIST" && shasum -a 256 "$ZIP" > SHA256SUMS)
+printf '%s\n' "$NOTES" > "$DIST/release-notes.md"
 
 echo "Packaged: dist/$ZIP ($(du -h "$DIST/$ZIP" | cut -f1 | tr -d ' '))"
 echo "Signed by: $IDENTITY"
 echo "SHA-256: $(cut -d' ' -f1 "$DIST/SHA256SUMS")"
 echo
 echo "To publish (after review):"
-echo "  gh release create v$VERSION --verify-tag --title \"Sonic Boom $VERSION\" --notes-file <notes> dist/$ZIP dist/SHA256SUMS"
+echo "  gh release create v$VERSION --verify-tag --title \"Sonic Boom $VERSION\" --notes-file dist/release-notes.md dist/$ZIP dist/SHA256SUMS"

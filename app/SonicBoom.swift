@@ -112,6 +112,12 @@ final class BoomModel: ObservableObject {
     @Published var boomLinkMessage: String?
     /// "Update Now" (release copies): running, and what it is doing or why it stopped.
     @Published var isUpdating = false
+    /// Settings ▸ Updates' release notes (0.8.0): loaded when the tab opens or on Refresh.
+    @Published var releaseNotes: [ReleaseNotes.Release] = []
+    @Published var releaseNotesLoading = false
+    @Published var releaseNotesError: String?
+    /// The open Settings tab, so "What's New" can open Settings ▸ Updates.
+    @Published var settingsTab: SettingsTab = .providers
     @Published var updateProgress: String?
 
     /// Bumped to ask the text box to take keyboard focus.
@@ -148,10 +154,10 @@ final class BoomModel: ObservableObject {
         store.update { settings in
             settings.voices = SavedVoices.cleanedInUse(settings.voices)
             settings.savedVoices = SavedVoices.cleaned(settings.savedVoices)
-            if EngineKind(rawValue: settings.engine) == nil { settings.engine = EngineKind.cloud.rawValue }
+            if EngineKind(rawValue: settings.engine) == nil { settings.engine = EngineKind.doubao.rawValue }
         }
         let saved = store.settings
-        let initial = EngineKind(rawValue: saved.engine) ?? .cloud
+        let initial = EngineKind(rawValue: saved.engine) ?? .doubao
         controller = SpeechController(log: SpeechLog(url: home.speechLogURL), muted: saved.muted)
         engine = initial
         voice = saved.voices[initial.rawValue] ?? initial.defaultVoice
@@ -257,6 +263,24 @@ final class BoomModel: ObservableObject {
 
     private weak var mainWindow: NSWindow?
     private weak var settingsWindow: NSWindow?
+
+    /// Opens Settings on `tab` (or brings it forward).
+    func openSettings(_ tab: SettingsTab) {
+        settingsTab = tab
+        NSApp.activate(ignoringOtherApps: true)
+        if let settingsWindow, settingsWindow.isVisible {
+            settingsWindow.makeKeyAndOrderFront(nil)
+            return
+        }
+        // Newer macOS ignores showSettingsWindow: from code, so press the app menu's own
+        // "Settings…" item (⌘,), which always opens the Settings scene.
+        if let appMenu = NSApp.mainMenu?.items.first?.submenu,
+           let index = appMenu.items.firstIndex(where: { $0.keyEquivalent == "," && $0.keyEquivalentModifierMask == .command }) {
+            appMenu.performActionForItem(at: index)
+        } else {
+            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        }
+    }
 
     static let compactSize = NSSize(width: 380, height: 160)
 
@@ -471,10 +495,12 @@ final class BoomModel: ObservableObject {
         let engine = lines[index].engine
         if let tested = keyTests[id], status != .speaking {
             keyTests[id] = nil
+            // A reason may end in its own full stop (a 3.0 voice refusal does, 0.8.0).
+            func sentence(_ reason: String) -> String { reason.hasSuffix(".") ? String(reason.dropLast()) : reason }
             switch status {
             case .fellBack(let reason):
-                keyMessages[tested] = KeyMessage("Failed: \(reason). The macOS built-in voice read it instead.", isError: true)
-            case .failed(let reason): keyMessages[tested] = KeyMessage("Failed: \(reason).", isError: true)
+                keyMessages[tested] = KeyMessage("Failed: \(sentence(reason)). The macOS built-in voice read it instead.", isError: true)
+            case .failed(let reason): keyMessages[tested] = KeyMessage("Failed: \(sentence(reason)).", isError: true)
             default: break
             }
         }

@@ -160,7 +160,12 @@ struct ContentView: View {
     }
 
     private var voiceHelp: String {
-        "The voice \(model.engine.label) speaks with. Default: \(model.engine.defaultVoice). Pick one from the list or type an ID; add more in Settings ▸ Voices."
+        let base = "The voice \(model.engine.label) speaks with. Default: \(model.engine.defaultVoice). Pick one from the list or type an ID; add more in Settings ▸ Voices."
+        switch model.engine {
+        case .doubao: return base + "\n\n" + Doubao3Engine.voiceHint
+        case .cloud: return base + "\n\n" + Doubao3Engine.legacyHint
+        default: return base
+        }
     }
 
     private var voiceHelpButton: some View {

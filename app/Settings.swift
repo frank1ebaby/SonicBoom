@@ -4,7 +4,8 @@
 import Foundation
 
 struct Settings: Codable, Equatable, Sendable {
-    var engine: String = EngineKind.cloud.rawValue
+    /// New settings start on Doubao cloud (3.0); existing files keep what they saved (0.8.0).
+    var engine: String = EngineKind.doubao.rawValue
     /// Voice id per engine; blank or missing means the engine's default.
     var voices: [String: String] = [:]
     /// Voice IDs saved in Settings ▸ Voices, per cloud engine, in the order they were added (0.4.0).

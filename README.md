@@ -24,7 +24,7 @@ or copy it into your agent's skills folder.
 | :--- | :--- | :--- |
 | **macOS built-in voice** (`say`) | Works out of the box | Free |
 | **DeepSeek** | An API key | Billed by DeepSeek |
-| **Doubao** (Volcengine) | An API key | Billed by Volcengine |
+| **Doubao** (Volcengine): 3.0 voices, and 2.0 with Doubao cloud (2.0) | An API key | Billed by Volcengine |
 
 The macOS voice works with no setup. For better voices, Sonic Boom has built-in support for cloud
 TTS APIs. These APIs are optimised and field-tested for low latency, with bidirectional

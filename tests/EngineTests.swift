@@ -308,6 +308,143 @@ func testDoubaoEngine() async {
     }
 }
 
+func testReleaseNotes() {
+    section("Release notes (0.8.0)")
+    func release(_ tag: String, _ body: String, draft: Bool = false, pre: Bool = false) -> [String: Any] {
+        ["tag_name": tag, "body": body, "draft": draft, "prerelease": pre, "published_at": "2026-12-19T10:00:00Z"]
+    }
+    let list: [[String: Any]] = [release("v0.7.0", "old"), release("v0.9.0", "draft", draft: true),
+                                 release("v0.8.1-beta", "beta"), release("v0.8.0", "### What's New\r\n\r\n- new"),
+                                 release("v0.6.0", "older"), release("v0.5.0", "oldest"), release("v0.8.5", "pre", pre: true)]
+    let parsed = ReleaseNotes.parse(try! JSONSerialization.data(withJSONObject: list)) ?? []
+    check(parsed.map(\.version) == ["0.8.0", "0.7.0", "0.6.0"], "published, plain versions, newest first, 3 at most: \(parsed.map(\.version))")
+    check(parsed.first?.notes == "### What's New\n\n- new" && parsed.first?.date != nil, "notes and date kept, CRLF normalised")
+    check(ReleaseNotes.parse(Data("{}".utf8)) == nil && ReleaseNotes.parse(Data("x".utf8)) == nil, "unreadable answers refused")
+    check(ReleaseNotes.parse(Data(repeating: 32, count: ReleaseNotes.maxResponseBytes + 1)) == nil, "oversized answer refused")
+    let long = ReleaseNotes.parse(try! JSONSerialization.data(withJSONObject: [release("v1.0", String(repeating: "a", count: 30_000))]))
+    check(long?.first?.notes.count == ReleaseNotes.maxNoteCharacters, "long notes cut")
+    check(ReleaseNotes.url(environment: [:]).absoluteString.hasPrefix("https://api.github.com/repos/frank1ebaby/SonicBoom/releases")
+          && ReleaseNotes.url(environment: ["SONIC_BOOM_NOTES_URL": "file:///x"]).scheme == "https",
+          "the notes URL can't be redirected without the test switch")
+
+    let md = """
+    ### What's New
+
+    - [x] One **bold** thing
+      that wraps
+    * Two
+
+    A paragraph
+    on two lines.
+    ## Fixes
+    - [ ] Three
+    """
+    check(ReleaseNotes.blocks(md) == [.heading("What's New"), .bullet("One **bold** thing that wraps"), .bullet("Two"),
+                                      .paragraph("A paragraph on two lines."), .heading("Fixes"), .bullet("Three")],
+          "headings, bullets (checkboxes dropped, wrapped lines joined) and paragraphs")
+    let styled = ReleaseNotes.inline("See [GitHub](https://github.com/frank1ebaby/SonicBoom) or [this](https://evil.example/x) and [a file](skills/boom)")
+    let links = styled.runs.compactMap(\.link)
+    check(String(styled.characters) == "See GitHub or this and a file"
+          && links == [URL(string: "https://github.com/frank1ebaby/SonicBoom")!], "only https github.com links kept")
+}
+
+func testDoubao3Engine() async {
+    section("Doubao cloud (3.0) engine against a mock server")
+    guard let server = try? MockServer() else { check(false, "mock server starts"); return }
+    defer { server.stop() }
+    func audio(_ bytes: [UInt8]) -> String { #"{"event":"audio","audio":""# + Data(bytes).base64EncodedString() + #""}"# }
+    let closed = #"{"event":"final","is_final":true,"reason":"TTS_STREAM_FINAL_REASON_CLOSED"}"#
+    server.onMessage = { data, isText in
+        guard isText else { return [] }
+        let text = String(decoding: data, as: UTF8.self)
+        if text.contains(#""event":"init""#) { return [#"{"event":"ready","session_id":"s1"}"#] }
+        if text.contains(#""event":"close""#) {
+            return [audio([1, 2, 3, 4]), #"{"event":"alignment","text":"x","words":[]}"#, audio([5, 6]), closed]
+        }
+        return []
+    }
+    let base = URL(string: "ws://127.0.0.1:\(server.port)/api/v3/text-to-speech")!
+    let engine = Doubao3Engine(endpoint: base, apiKey: "SECRET", voice: "my voice/v3")
+    let got = Recorder()
+    do {
+        try await engine.synthesize("Hello [laughs] there") { got.add("\($0.count)") }
+        check(got.all == ["4", "2"], "base64 PCM decoded in order, alignment ignored")
+    } catch { check(false, "synthesize succeeds: \(error)") }
+    let sent = server.received.all
+    check(sent.count == 3, "init, text, close (\(sent.count))")
+    let initEvent = sent.first.flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
+    let format = initEvent?["output_format"] as? [String: Any]
+    check(initEvent?["event"] as? String == "init" && initEvent?["model_id"] as? String == "doubao-seed-tts-3.0"
+          && format?["format"] as? String == "pcm" && format?["sample_rate"] as? Int == 24000
+          && initEvent?["enable_inline_tag"] as? Bool == false, "init: model, 24 kHz PCM, inline tags off")
+    check(sent.count > 1 && sent[1] == Doubao3Engine.textMessage("Hello [laughs] there") && sent.last == #"{"event":"close"}"#,
+          "the text as one text event, then close")
+    check(server.headers.all.contains("x-api-key=SECRET"), "X-Api-Key header")
+    check(engine.url().path(percentEncoded: true) == "/api/v3/text-to-speech/my%20voice%2Fv3/streaming-input",
+          "voice encoded as one path segment")
+    check(!engine.url().absoluteString.contains("SECRET"), "key not in the URL")
+
+    // A 2.0 voice: the refusal says what to do.
+    server.onMessage = { data, isText in
+        guard isText, String(decoding: data, as: UTF8.self).contains(#""event":"init""#) else { return [] }
+        return [#"{"event":"error","error":{"type":"not_found","code":"voice_not_found","message":"echo SECRET","param":"voice_id","request_id":"r"}}"#]
+    }
+    do { try await engine.synthesize("x") { _ in }; check(false, "voice error throws") } catch {
+        let text = (error as? SpeechError)?.description ?? ""
+        check(text.hasPrefix("voice_not_found. Doubao cloud only supports 3.0 voices") && text.contains("Doubao cloud (2.0)")
+              && !text.contains("SECRET"), "voice refusal explained, message not echoed: \(text)")
+    }
+    // Other errors: the code only; unknown codes stay "unknown".
+    for (code, expected) in [("insufficient_credits", "server error insufficient_credits"), ("made_up", "server error unknown"),
+                             ("forbidden", "forbidden. " + Doubao3Engine.voiceHint)] {
+        server.onMessage = { data, isText in
+            guard isText, String(decoding: data, as: UTF8.self).contains(#""event":"init""#) else { return [] }
+            return [#"{"event":"error","error":{"type":"x","code":""# + code + #"","message":"secret text"}}"#]
+        }
+        do { try await engine.synthesize("x") { _ in }; check(false, "\(code) throws") } catch {
+            check((error as? SpeechError)?.description == expected, "\(code) → \(expected): \(error)")
+        }
+    }
+    // Closed with no audio.
+    server.onMessage = { data, isText in
+        guard isText else { return [] }
+        let text = String(decoding: data, as: UTF8.self)
+        if text.contains(#""event":"init""#) { return [#"{"event":"ready"}"#] }
+        return text.contains(#""event":"close""#) ? [closed] : []
+    }
+    do { try await engine.synthesize("x") { _ in }; check(false, "no audio throws") } catch {
+        check((error as? SpeechError)?.description == "no audio returned", "no audio: \(error)")
+    }
+    // A broken audio chunk.
+    server.onMessage = { data, isText in
+        guard isText else { return [] }
+        let text = String(decoding: data, as: UTF8.self)
+        if text.contains(#""event":"init""#) { return [#"{"event":"ready"}"#] }
+        return text.contains(#""event":"close""#) ? [#"{"event":"audio","audio":"%%%"}"#] : []
+    }
+    do { try await engine.synthesize("x") { _ in }; check(false, "bad audio throws") } catch {
+        check((error as? SpeechError)?.description == "protocol error: bad audio chunk", "bad audio chunk: \(error)")
+    }
+    // Cancelling while the server keeps quiet ends promptly.
+    server.onMessage = { _, _ in [] }
+    let started = Date()
+    let task = Task { try await engine.synthesize("x") { _ in } }
+    try? await Task.sleep(nanoseconds: 200_000_000)
+    task.cancel()
+    _ = await task.result
+    check(Date().timeIntervalSince(started) < 3, "cancel ends it promptly")
+    // A refused handshake says why (the server answers HTTP instead of opening the socket).
+    check(Doubao3Engine.handshakeError(status: 403).description.contains("enable it in the Volcengine console")
+          && Doubao3Engine.handshakeError(status: 401).description.contains("API key")
+          && Doubao3Engine.handshakeError(status: 404).description.contains("Doubao cloud (2.0)")
+          && Doubao3Engine.handshakeError(status: 500).description == "server error HTTP 500", "handshake statuses explained")
+    // An empty voice is refused before connecting.
+    let blank = Doubao3Engine(endpoint: base, apiKey: "k", voice: "")
+    do { try await blank.synthesize("x") { _ in }; check(false, "blank voice throws") } catch {
+        check((error as? SpeechError)?.description == "invalid voice ID", "blank voice refused")
+    }
+}
+
 func testDeepSeekEngine() async {
     section("DeepSeek engine against a mock server")
     guard let server = try? MockServer() else { check(false, "mock server starts"); return }
@@ -717,7 +854,23 @@ func testEngineFactory() {
     do { _ = try EngineFactory.make(.cloud, voice: "v", environment: [:]); check(false, "no keys throws") } catch {
         check("\(error)".hasPrefix("missing"), "missing keys named")
     }
-    check(EngineKind(rawValue: "local") == nil && EngineKind.allCases == [.cloud, .deepseek, .say], "no local engine")
+    check(EngineKind(rawValue: "local") == nil && EngineKind.allCases == [.doubao, .cloud, .deepseek, .say], "no local engine")
+    // 0.8.0: Doubao cloud (3.0) is its own engine, reading the same key; 2.0 keeps the id "cloud".
+    let three = try? EngineFactory.make(.doubao, voice: "multi_female_tuanzi_v3_uranus_bigtts", environment: keys) as? Doubao3Engine
+    let threeReq = three?.makeRequest()
+    check(threeReq?.url?.absoluteString
+          == "wss://voice.cn-beijing.volces.com/api/v3/text-to-speech/multi_female_tuanzi_v3_uranus_bigtts/streaming-input"
+          && threeReq?.value(forHTTPHeaderField: "X-Api-Key") == "a"
+          && threeReq?.value(forHTTPHeaderField: "X-Api-Resource-Id") == nil, "doubao (3.0): URL with the voice, X-Api-Key only")
+    do { _ = try EngineFactory.make(.doubao, voice: "v", environment: [:]); check(false, "3.0 without a key throws") } catch {
+        check("\(error)" == "missing DOUBAO_API_KEY", "3.0 names the missing key")
+    }
+    check(EngineKind.doubao.label == "Doubao cloud" && EngineKind.cloud.label == "Doubao cloud (2.0)"
+          && EngineKind.doubao.defaultVoice == "multi_female_tuanzi_v3_uranus_bigtts"
+          && EngineKind.cloud.defaultVoice == "zh_female_vv_uranus_bigtts", "labels and default voices")
+    check(Settings().engine == "doubao", "new settings start on Doubao cloud (3.0)")
+    check(Credentials.isComplete(.doubao, in: ["DOUBAO_API_KEY": "k"]) && Credentials.names(.doubao) == ["DOUBAO_API_KEY"],
+          "3.0 uses the Doubao key, no resource ID")
     check((try? EngineFactory.make(.deepseek, voice: "stella", environment: keys)) is DeepSeekEngine, "deepseek")
     check((try? EngineFactory.make(.deepseek, voice: "nope", environment: keys)) == nil, "deepseek voice checked")
     let cloud = try? EngineFactory.make(.cloud, voice: "v", environment: keys) as? DoubaoEngine
@@ -884,6 +1037,9 @@ func testHomeAndSettings() {
     check(add("stella", .deepseek, []) == .failure(.builtIn) && add("tide", .deepseek, []) == .failure(.builtIn),
           "add refuses DeepSeek's built-in voices")
     check(add("zh_female_vv_uranus_bigtts", .cloud, []) == .failure(.builtIn), "add refuses Doubao's built-in voice")
+    check(add("multi_female_tuanzi_v3_uranus_bigtts", .doubao, []) == .failure(.builtIn)
+          && add("zh_female_vv_uranus_bigtts", .doubao, []) == .success(["zh_female_vv_uranus_bigtts"]),
+          "3.0 and 2.0 voice lists are separate")
     check(add("my_voice", .deepseek, ["my_voice"]) == .failure(.duplicate), "add refuses duplicates")
     check(EngineKind.deepseek.builtInVoices == ["stella", "tide"]
           && EngineKind.cloud.builtInVoices == [EngineKind.cloud.defaultVoice]
@@ -1246,8 +1402,10 @@ struct EngineTests {
         testMigration()
         testDistribution()
         testReleaseUpdate(binary: binary)
+        testReleaseNotes()
         await testUpdates()
         await testDoubaoEngine()
+        await testDoubao3Engine()
         await testDeepSeekEngine()
         await testController()
         if binary.isEmpty { print("(skipping socket tests: no binary given)") }

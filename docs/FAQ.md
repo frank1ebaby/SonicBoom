@@ -9,6 +9,7 @@
 
 **Voices and keys**
 - [What happens if a cloud voice fails?](#what-happens-if-a-cloud-voice-fails)
+- [Why are there two Doubao engines?](#why-are-there-two-doubao-engines)
 - [Can I keep my keys in `~/.zshrc` instead?](#can-i-keep-my-keys-in-zshrc-instead)
 - [Why does macOS ask for my password after an update?](#why-does-macos-ask-for-my-password-after-an-update)
 
@@ -81,6 +82,13 @@ check this for you.)
 
 If DeepSeek or Doubao fails, or goes quiet for 5 seconds, the message is spoken with the macOS
 voice instead, so nothing is lost.
+
+### Why are there two Doubao engines?
+
+Volcengine's 3.0 voices and its older 2.0 and 1.0 voices use different APIs, and their voice IDs
+don't mix. **Doubao cloud** only supports 3.0 voices. To use the legacy 2.0 and 1.0 voices, switch
+the engine to **Doubao cloud (2.0)**. One Doubao API key works for both, and each engine keeps its
+own voice list in Settings ▸ Voices.
 
 ### Can I keep my keys in `~/.zshrc` instead?
 
@@ -168,7 +176,8 @@ shows a short bar, and **Sonic Boom ▸ Check for Updates…** checks right away
   fails, nothing changes.
 - **Built yourself:** run `boom --update`. It builds the new release and installs it in place.
 
-Settings and saved keys are kept. To turn the daily check off, use **Settings ▸ General**.
+Settings and saved keys are kept. **Settings ▸ Updates** shows what's new in the latest releases
+(also in [CHANGELOG.md](../CHANGELOG.md)), and turns the daily check off.
 
 ### What leaves my Mac?
 

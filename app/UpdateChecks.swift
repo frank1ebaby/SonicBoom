@@ -96,13 +96,35 @@ extension BoomModel {
                 alert.addButton(withTitle: "Copy Command")
                 alert.addButton(withTitle: "OK")
             }
+            alert.addButton(withTitle: "What's New")   // 0.8.0: opens Settings ▸ Updates
         case .failed(let why):
             alert.messageText = "Couldn't check for updates."
             alert.informativeText = why.prefix(1).uppercased() + why.dropFirst() + "."
         }
         NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn, case .available = result else { return }
+        let answer = alert.runModal()
+        guard case .available = result else { return }
+        if answer == .alertThirdButtonReturn {
+            openSettings(.updates)
+            await loadReleaseNotes(force: true)
+            return
+        }
+        guard answer == .alertFirstButtonReturn else { return }
         if updatesInApp { await updateNow() } else { copyUpdateCommand() }
+    }
+
+    /// Fetches the latest releases' notes for Settings ▸ Updates; once per launch unless `force`.
+    func loadReleaseNotes(force: Bool = false) async {
+        guard !releaseNotesLoading, force || releaseNotes.isEmpty else { return }
+        releaseNotesLoading = true
+        defer { releaseNotesLoading = false }
+        switch await ReleaseNotes.fetch(environment: ProcessInfo.processInfo.environment, currentVersion: currentVersion) {
+        case .success(let releases):
+            releaseNotes = releases
+            releaseNotesError = releases.isEmpty ? "No releases yet." : nil
+        case .failure:
+            releaseNotesError = "Couldn't load the release notes. Check your connection, then Refresh."
+        }
     }
 
     /// "Update Now" (release copies): download, check and swap in the new version, then restart.

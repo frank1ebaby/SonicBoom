@@ -25,18 +25,27 @@ final class KeyDrafts: ObservableObject {
     @Published var deepSeekAPIKey = ""
 }
 
+/// The Settings tabs.
+enum SettingsTab: Hashable { case providers, voices, general, updates }
+
 /// The Settings window (⌘,): one toolbar tab per group, in the standard macOS style.
 struct SettingsView: View {
     @EnvironmentObject private var model: BoomModel
 
     var body: some View {
-        TabView {
+        TabView(selection: $model.settingsTab) {
             ProvidersSettings()
                 .tabItem { Label("TTS API Providers", systemImage: "waveform") }
+                .tag(SettingsTab.providers)
             VoicesSettings()
                 .tabItem { Label("Voices", systemImage: "person.wave.2") }
+                .tag(SettingsTab.voices)
             GeneralSettings()
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(SettingsTab.general)
+            UpdatesSettings()
+                .tabItem { Label("Updates", systemImage: "arrow.triangle.2.circlepath") }
+                .tag(SettingsTab.updates)
         }
         .background(WindowReader { model.attachSettings($0) })
     }
@@ -55,17 +64,18 @@ struct ProvidersSettings: View {
                     TextField("Doubao resource ID", text: $drafts.doubaoResourceID, prompt: Text(resourcePrompt))
                         .help("Optional. Leave blank for seed-tts-2.0.")
                 }
-                actions(.cloud, save: saveDoubao)
+                actions(.cloud, tests: [("Test 3.0", .doubao), ("Test 2.0", .cloud)], save: saveDoubao)
             } header: {
                 header("Doubao (Volcengine)", .cloud)
             } footer: {
-                Text("Use an API key from the Volcengine console.")
+                Text("Use an API key from the Volcengine console. One key works for both Doubao cloud and Doubao cloud (2.0); the resource ID is used by 2.0 only.")
                     .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Section {
                 keyField("API key", "DeepSeek API key", Credentials.deepSeekAPIKey, $drafts.deepSeekAPIKey)
-                actions(.deepseek, save: saveDeepSeek)
+                actions(.deepseek, tests: [("Test", .deepseek)], save: saveDeepSeek)
             } header: {
                 header("DeepSeek", .deepseek)
             }
@@ -143,22 +153,29 @@ struct ProvidersSettings: View {
         model.shellValue(Credentials.doubaoResourceID) ?? "seed-tts-2.0"
     }
 
-    private func actions(_ engine: EngineKind, save: @escaping () -> Void) -> some View {
-        let message = model.keyMessages[engine]
+    /// Save, one Test button per engine that uses these keys (both Doubao engines share one key,
+    /// 0.8.0), and Remove; then any messages for them.
+    private func actions(_ engine: EngineKind, tests: [(String, EngineKind)],
+                         save: @escaping () -> Void) -> some View {
+        var shown: [EngineKind] = [engine]
+        for (_, tested) in tests where !shown.contains(tested) { shown.append(tested) }
+        let messages = shown.compactMap { model.keyMessages[$0] }
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Button("Save", action: save)
                     .accessibilityLabel("Save \(engine.label) keys")
-                Button("Test") { model.testKey(engine) }
-                    .disabled(model.keySource(engine) == .none)
-                    .accessibilityLabel("Test \(engine.label)")
-                    .help("Speaks a short line with this engine.")
+                ForEach(tests, id: \.1) { title, tested in
+                    Button(title) { model.testKey(tested) }
+                        .disabled(model.keySource(tested) == .none)
+                        .accessibilityLabel("Test \(tested.label)")
+                        .help("Speaks a short line with \(tested.label).")
+                }
                 Button("Remove saved keys") { Task { await model.saveKeys(engine, [:]) } }
                     .disabled(model.keySource(engine) != .saved)
                     .accessibilityLabel("Remove saved \(engine.label) keys")
                 Spacer()
             }
-            if let message {
+            ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
                 Text(message.text)
                     .font(.caption)
                     .foregroundStyle(message.isError ? Color.red : Color.secondary)
@@ -254,8 +271,15 @@ struct VoicesSettings: View {
                 } header: {
                     Text(title(engine))
                 } footer: {
-                    Text("Every voice here is offered in the window's Voice ID list. Built-in voices can't be removed.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        if engine == .doubao {
+                            Text(Doubao3Engine.voiceHint)
+                                .font(.caption).foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text("Every voice here is offered in the window's Voice ID list. Built-in voices can't be removed.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -265,7 +289,11 @@ struct VoicesSettings: View {
     }
 
     private func title(_ engine: EngineKind) -> String {
-        engine == .cloud ? "Doubao (Volcengine)" : "DeepSeek"
+        switch engine {
+        case .doubao: return "Doubao cloud"
+        case .cloud: return "Doubao cloud (2.0)"
+        default: return "DeepSeek"
+        }
     }
 
     private func addRow(_ engine: EngineKind) -> some View {
@@ -298,53 +326,13 @@ struct VoicesSettings: View {
     }
 }
 
-/// Settings ▸ General: the boom command (0.7.0) and updates (0.5.1).
+/// Settings ▸ General: the boom command (0.7.0).
 struct GeneralSettings: View {
     @EnvironmentObject private var model: BoomModel
 
     var body: some View {
         Form {
             boomSection
-            Section {
-                Toggle("Check for updates once a day", isOn: $model.checkForUpdates)
-                    .disabled(model.updatesOffByEnvironment)
-                    .accessibilityLabel("Check for updates once a day")
-                HStack {
-                    Button("Check Now") { Task { await model.checkNowFromSettings() } }
-                        .disabled(model.isCheckingForUpdates)
-                    if model.isCheckingForUpdates {
-                        ProgressView().controlSize(.small)
-                    }
-                    if let message = model.updateCheckMessage {
-                        Text(message)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                }
-                if model.updatesInApp, let v = Updates.available(model.updateCache, current: model.currentVersion) {
-                    HStack {
-                        Button("Update Now") { Task { await model.updateNow() } }
-                            .disabled(model.isUpdating || model.isTemporaryLocation)
-                            .help("Downloads \(v), checks its signature, and restarts Sonic Boom.")
-                        if model.isUpdating { ProgressView().controlSize(.small) }
-                        Text(model.updateProgress ?? "Sonic Boom \(v) is available.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                } else if model.updatesInApp, let progress = model.updateProgress {
-                    Text(progress).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-                LabeledContent("Installed version", value: model.currentVersion)
-                LabeledContent("Last checked", value: lastChecked)
-            } header: {
-                Text("Updates")
-            } footer: {
-                Text(footer)
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
         .formStyle(.grouped)
         .frame(width: 540)
@@ -417,6 +405,127 @@ struct GeneralSettings: View {
         case .otherCopy(let target): return "Points at another copy: \(target)"
         case .foreign: return "\(model.boomLinkPath) belongs to something else; left alone."
         }
+    }
+}
+
+/// Settings ▸ Updates (0.8.0): the update check (0.5.1, moved from General) and the latest
+/// releases' notes, like the changelog on GitHub.
+struct UpdatesSettings: View {
+    @EnvironmentObject private var model: BoomModel
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Check for updates once a day", isOn: $model.checkForUpdates)
+                    .disabled(model.updatesOffByEnvironment)
+                    .accessibilityLabel("Check for updates once a day")
+                HStack {
+                    Button("Check Now") { Task { await model.checkNowFromSettings() } }
+                        .disabled(model.isCheckingForUpdates)
+                    if model.isCheckingForUpdates {
+                        ProgressView().controlSize(.small)
+                    }
+                    if let message = model.updateCheckMessage {
+                        Text(message)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
+                if model.updatesInApp, let v = Updates.available(model.updateCache, current: model.currentVersion) {
+                    HStack {
+                        Button("Update Now") { Task { await model.updateNow() } }
+                            .disabled(model.isUpdating || model.isTemporaryLocation)
+                            .help("Downloads \(v), checks its signature, and restarts Sonic Boom.")
+                        if model.isUpdating { ProgressView().controlSize(.small) }
+                        Text(model.updateProgress ?? "Sonic Boom \(v) is available.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                } else if model.updatesInApp, let progress = model.updateProgress {
+                    Text(progress).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                LabeledContent("Installed version", value: model.currentVersion)
+                LabeledContent("Last checked", value: lastChecked)
+            } header: {
+                Text("Updates")
+            } footer: {
+                Text(footer)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            notesSection
+        }
+        .formStyle(.grouped)
+        .frame(width: 540)
+        .fixedSize(horizontal: false, vertical: true)
+        .task { await model.loadReleaseNotes() }
+    }
+
+    private var notesSection: some View {
+        Section {
+            if model.releaseNotes.isEmpty {
+                HStack {
+                    if model.releaseNotesLoading { ProgressView().controlSize(.small) }
+                    Text(model.releaseNotesError ?? (model.releaseNotesLoading ? "Loading…" : ""))
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(model.releaseNotes) { release in releaseView(release) }
+                        Text("Showing the last \(model.releaseNotes.count) release\(model.releaseNotes.count == 1 ? "" : "s")")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .padding(.vertical, 4)
+                }
+                .frame(height: 300)
+                if let error = model.releaseNotesError {
+                    Text(error).font(.caption).foregroundStyle(.orange)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Refresh") { Task { await model.loadReleaseNotes(force: true) } }
+                    .disabled(model.releaseNotesLoading)
+                Button("Releases") { NSWorkspace.shared.open(URL(string: ReleaseNotes.releasesPage)!) }
+                    .help("Opens the Releases page on GitHub.")
+                Spacer()
+            }
+        } header: {
+            Text("Release Notes")
+        }
+    }
+
+    private func releaseView(_ release: ReleaseNotes.Release) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                VStack { Divider() }
+                Text(release.version + (release.version == model.currentVersion ? " (installed)" : ""))
+                    .font(.headline).foregroundStyle(.secondary)
+                    .fixedSize()
+                VStack { Divider() }
+            }
+            ForEach(Array(ReleaseNotes.blocks(release.notes).enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .heading(let text):
+                    Text(text).font(.headline).padding(.top, 4)
+                case .bullet(let text):
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("•")
+                        Text(ReleaseNotes.inline(text)).fixedSize(horizontal: false, vertical: true)
+                    }
+                case .paragraph(let text):
+                    Text(ReleaseNotes.inline(text)).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .font(.callout)
+            .textSelection(.enabled)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Sonic Boom \(release.version) release notes")
     }
 
     private var lastChecked: String {
