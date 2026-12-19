@@ -14,7 +14,7 @@ enum EngineKind: String, CaseIterable, Identifiable, Sendable {
     var label: String {
         switch self {
         case .doubao: return "Doubao"
-        case .cloud: return "Doubao (2.0)"
+        case .cloud: return "Doubao (legacy)"
         case .deepseek: return "DeepSeek"
         case .elevenlabs: return "ElevenLabs"
         case .say: return "macOS built-in voice"

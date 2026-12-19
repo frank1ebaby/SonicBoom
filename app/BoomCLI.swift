@@ -17,8 +17,8 @@ enum BoomCLI {
       boom                 interactive: each line you type is spoken (Ctrl-D to quit)
 
     Options:
-      --tts <engine>   doubao (Doubao, 3.0 voices) · cloud (Doubao (2.0),
-                       2.0 and 1.0 voices) · deepseek (DeepSeek) · elevenlabs
+      --tts <engine>   doubao (Doubao, 3.0 voices) · cloud (Doubao (legacy),
+                       older 2.0 and 1.0 voices) · deepseek (DeepSeek) · elevenlabs
                        (ElevenLabs) · say (macOS built-in voice)
                        Default: BOOM_TTS, else the engine chosen in the app window.
       --tone <voice>   a voice ID, or the name of a voice in Settings ▸ Voices

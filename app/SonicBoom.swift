@@ -307,7 +307,7 @@ final class BoomModel: ObservableObject {
                 switch await ElevenLabsVoices.lookup(id, apiKey: key) {
                 case .success(let found): lookedUp = found
                 case .failure(.notFound): return (false, ElevenLabsVoices.LookupError.notFound.message)
-                case .failure(let error): note = "Saved without a name: \(error.message)"
+                case .failure(let error): note = "Saved without a name. \(error.message)"
                 }
             } else {
                 note = "Saved without a name. Add your ElevenLabs key, and it's named from ElevenLabs."

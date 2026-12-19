@@ -65,11 +65,11 @@ struct ProvidersSettings: View {
                     TextField("Doubao resource ID", text: $drafts.doubaoResourceID, prompt: Text(resourcePrompt))
                         .help("Optional. Leave blank for seed-tts-2.0.")
                 }
-                actions(.cloud, tests: [("Test 3.0", .doubao), ("Test 2.0", .cloud)], save: saveDoubao)
+                actions(.cloud, tests: [("Test", .doubao), ("Test Legacy", .cloud)], save: saveDoubao)
             } header: {
                 header("Doubao (Volcengine)", .cloud)
             } footer: {
-                Text("Use an API key from the Volcengine console. One key works for both Doubao and Doubao (2.0); the resource ID is used by 2.0 only.")
+                Text("Use an API key from the Volcengine console. One key works for both Doubao and Doubao (legacy); the resource ID is used by Doubao (legacy) only.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -391,7 +391,7 @@ struct VoicesSettings: View {
     private func title(_ engine: EngineKind) -> String {
         switch engine {
         case .doubao: return "Doubao"
-        case .cloud: return "Doubao (2.0)"
+        case .cloud: return "Doubao (legacy)"
         case .elevenlabs: return "ElevenLabs"
         default: return "DeepSeek"
         }

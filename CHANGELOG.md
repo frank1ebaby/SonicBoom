@@ -4,6 +4,17 @@ What's new in each version of Sonic Boom, newest first. Downloads are on the
 [Releases](https://github.com/frank1ebaby/SonicBoom/releases) page; Sonic Boom shows the same notes
 in **Settings ▸ Updates**.
 
+## 0.9.1
+
+### Fixes
+
+- The older Doubao engine is now called **Doubao (legacy)** instead of "Doubao (2.0)", which read
+  like the newer one. It's for the older 2.0 and 1.0 voices; **Doubao** is the one to use for 3.0
+  voices. In Settings, its test button is **Test Legacy**. `boom --tts cloud` is unchanged.
+- Adding an ElevenLabs voice with a key that can't read voices now says to give the key
+  **Voices: Read** access, instead of saying the key wasn't accepted.
+- The README encourages a separate API key just for Sonic Boom, with necessary access only.
+
 ## 0.9.0 (2026-12-20)
 
 ### What's New

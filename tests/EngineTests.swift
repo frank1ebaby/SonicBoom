@@ -279,7 +279,7 @@ func testDoubaoEngine() async {
     }
     do { try await engine.synthesize("x") { _ in }; check(false, "55000000 throws") } catch {
         let text = (error as? SpeechError)?.description ?? ""
-        check(text.hasPrefix("code 55000000. The voice ID may not be one Doubao (2.0) can use"), "55000000 explained: \(text)")
+        check(text.hasPrefix("code 55000000. The voice ID may not be one Doubao (legacy) can use"), "55000000 explained: \(text)")
     }
     check(DoubaoEngine.handshakeError(status: 401).description == "server error HTTP 401: check the Doubao API key"
           && DoubaoEngine.handshakeError(status: 403).description.contains("resource ID"), "2.0 handshake statuses explained")
@@ -402,7 +402,7 @@ func testDoubao3Engine() async {
     }
     do { try await engine.synthesize("x") { _ in }; check(false, "voice error throws") } catch {
         let text = (error as? SpeechError)?.description ?? ""
-        check(text.hasPrefix("voice_not_found. Doubao only supports 3.0 voices") && text.contains("Doubao (2.0)")
+        check(text.hasPrefix("voice_not_found. Doubao only supports 3.0 voices") && text.contains("Doubao (legacy)")
               && !text.contains("SECRET"), "voice refusal explained, message not echoed: \(text)")
     }
     // Other errors: the code only; unknown codes stay "unknown".
@@ -447,7 +447,7 @@ func testDoubao3Engine() async {
     // A refused handshake says why (the server answers HTTP instead of opening the socket).
     check(Doubao3Engine.handshakeError(status: 403).description.contains("enable it in the Volcengine console")
           && Doubao3Engine.handshakeError(status: 401).description.contains("API key")
-          && Doubao3Engine.handshakeError(status: 404).description.contains("Doubao (2.0)")
+          && Doubao3Engine.handshakeError(status: 404).description.contains("Doubao (legacy)")
           && Doubao3Engine.handshakeError(status: 500).description == "server error HTTP 500", "handshake statuses explained")
     // An empty voice is refused before connecting.
     let blank = Doubao3Engine(endpoint: base, apiKey: "k", voice: "")
@@ -531,6 +531,14 @@ func testElevenLabsEngine() async {
           && ElevenLabsVoices.name(from: Data("not json".utf8)) == nil
           && ElevenLabsVoices.name(from: Data(("{\"name\":\"" + String(repeating: "a", count: 99) + "\"}").utf8))?.count == VoiceNames.maxLength,
           "lookup answer: name trimmed and capped")
+    // 0.9.1: a key without Voices: Read is told apart from a bad key; neither blames speaking.
+    check(ElevenLabsVoices.result(status: 401, data: Data(#"{"detail":{"status":"missing_permissions","message":"The API key you used is missing the permission voices_read"}}"#.utf8)) == .failure(.noVoicesPermission)
+          && ElevenLabsVoices.result(status: 401, data: Data(#"{"detail":{"status":"invalid_api_key"}}"#.utf8)) == .failure(.badKey)
+          && ElevenLabsVoices.result(status: 404, data: Data()) == .failure(.notFound)
+          && ElevenLabsVoices.result(status: 200, data: Data(#"{"name":"Bella"}"#.utf8)) == .success("Bella")
+          && ElevenLabsVoices.result(status: 500, data: Data()) == .failure(.failed("HTTP 500")), "lookup statuses")
+    check(ElevenLabsVoices.LookupError.noVoicesPermission.message.contains("Voices: Read")
+          && ElevenLabsVoices.LookupError.badKey.message.contains("Voices: Read"), "lookup refusals mention Voices: Read")
 }
 
 func testVoiceNames() {
@@ -998,7 +1006,7 @@ func testEngineFactory() {
     do { _ = try EngineFactory.make(.doubao, voice: "v", environment: [:]); check(false, "3.0 without a key throws") } catch {
         check("\(error)" == "missing DOUBAO_API_KEY", "3.0 names the missing key")
     }
-    check(EngineKind.doubao.label == "Doubao" && EngineKind.cloud.label == "Doubao (2.0)"
+    check(EngineKind.doubao.label == "Doubao" && EngineKind.cloud.label == "Doubao (legacy)"
           && EngineKind.doubao.defaultVoice == "multi_female_tuanzi_v3_uranus_bigtts"
           && EngineKind.cloud.defaultVoice == "zh_female_vv_uranus_bigtts", "labels and default voices")
     check(Settings().engine == "say", "new settings start on the macOS voice")

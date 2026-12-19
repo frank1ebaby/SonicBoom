@@ -18,7 +18,7 @@ boom --help                     # everything else
 ```
 
 - **Engines** (`--tts`): `say` (the macOS voice), `deepseek`, `elevenlabs`, `doubao` (Doubao,
-  3.0 voices) or `cloud` (Doubao, 2.0 and 1.0 voices). `--tone` is a voice ID or a voice's name
+  3.0 voices) or `cloud` (Doubao (legacy), older 2.0 and 1.0 voices). `--tone` is a voice ID or a voice's name
   (as `boom --status` lists them) for that engine. Without them, the engine and voice chosen in the app are used.
 - **Messages** are at most 800 characters. A new message interrupts the one still playing.
 - **What to send:** short, plain spoken sentences. `boom` drops markdown, code blocks, links and
