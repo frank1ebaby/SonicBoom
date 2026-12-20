@@ -68,8 +68,17 @@ extension BoomModel {
             alert.messageText = "Move Sonic Boom to your Applications folder"
             alert.informativeText = "Sonic Boom is running from a temporary location, so the boom command "
                 + "and updates can't work. Drag Sonic Boom into Applications, then open it again from there."
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
+            await Self.show(alert)
+            return
+        }
+        // boom points at a copy that's gone (this one was moved): point it here. Only our own link
+        // to a missing app is changed; a link to another copy that exists is left for the user.
+        if case .gone(let old) = boomLinkStatus {
+            installBoomCommand()
+            if boomLinkStatus == .installed {
+                boomLinkMessage = "Repaired: boom pointed at \(old), which is gone; it now points at this copy."
+            }
+            store.update { $0.boomPromptAnswered = true }
             return
         }
         guard !store.settings.boomPromptAnswered else { return }
@@ -78,7 +87,7 @@ extension BoomModel {
             // Already there (install.sh made it), or something else's: nothing to offer.
             store.update { $0.boomPromptAnswered = true }
             return
-        case .missing, .otherCopy:
+        case .missing, .otherCopy, .gone:
             break
         }
         try? await Task.sleep(nanoseconds: 800_000_000)
@@ -88,8 +97,7 @@ extension BoomModel {
             + "It is a link at \(boomLinkPath) to this app. You can install or remove it later in Settings ▸ General."
         alert.addButton(withTitle: "Install")
         alert.addButton(withTitle: "Not Now")
-        NSApp.activate(ignoringOtherApps: true)
-        let install = alert.runModal() == .alertFirstButtonReturn
+        let install = await Self.show(alert) == .alertFirstButtonReturn
         store.update { $0.boomPromptAnswered = true }
         guard install else { return }
         installBoomCommand()
@@ -97,7 +105,7 @@ extension BoomModel {
             let failed = NSAlert()
             failed.messageText = "Couldn't install the boom command."
             failed.informativeText = boomLinkMessage ?? ""
-            failed.runModal()
+            await Self.show(failed)
             return
         }
         if !boomOnPath {
@@ -107,7 +115,7 @@ extension BoomModel {
                 + "then open a new window:\n\n\(BoomLink.pathCommand)"
             path.addButton(withTitle: "Copy Command")
             path.addButton(withTitle: "Later")
-            if path.runModal() == .alertFirstButtonReturn { copyPathCommand() }
+            if await Self.show(path) == .alertFirstButtonReturn { copyPathCommand() }
         }
     }
 }

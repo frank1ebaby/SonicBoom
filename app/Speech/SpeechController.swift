@@ -55,6 +55,10 @@ final class SpeechController {
     var makeSink: @Sendable () throws -> AudioSink = { try PCMPlayer() }
     var makeEngine: (EngineKind, String, [String: String]) throws -> PCMEngine = EngineFactory.make
     var runSay: @Sendable (String, String) async throws -> Void = { try await SayRunner.speak($0, voice: $1) }
+    /// The macOS voice a failed cloud message falls back to, for its text. The app answers with the
+    /// voice chosen for the macOS engine, or a Chinese voice for Chinese text (0.9.1, R2-01): the
+    /// system default voice read Chinese as silence. "" is the system default.
+    var fallbackVoice: (String) -> String = { _ in "" }
 
     /// Seconds without new audio before a cloud engine is abandoned for macOS say.
     var audioTimeout: TimeInterval = 5
@@ -117,6 +121,7 @@ final class SpeechController {
                      sink: LazySink, tooLong: Bool) async {
         let started = Date()
         var fallbackAt: Date?
+        var fellBackWith: String?
         func finish(_ status: LineStatus) {
             sink.stop()
             if currentSink === sink { currentSink = nil }
@@ -124,6 +129,7 @@ final class SpeechController {
                       "chars": "\(text.count)", "result": status.logWord,
                       "first_audio": sink.firstAudio.map { String(format: "%.2fs", $0.timeIntervalSince(started)) } ?? "-",
                       "fallback_at": fallbackAt.map { String(format: "%.2fs", $0.timeIntervalSince(started)) } ?? "-",
+                      "fallback_voice": fellBackWith.map { $0.isEmpty ? "default" : $0.replacingOccurrences(of: " ", with: "_") } ?? "-",
                       "total": String(format: "%.2fs", Date().timeIntervalSince(started)),
                       "too_long": tooLong ? "yes" : "no",
                       "reason": status.reason?.replacingOccurrences(of: " ", with: "_") ?? "-"]
@@ -147,7 +153,8 @@ final class SpeechController {
             engine = try makeEngine(kind, voice, environment)
         } catch {
             fallbackAt = Date()
-            await fallBack(text, sink: sink, because: "\(error)", finish: finish)
+            fellBackWith = fallbackVoice(text)
+            await fallBack(text, voice: fellBackWith ?? "", sink: sink, because: "\(error)", finish: finish)
             return
         }
         do {
@@ -162,7 +169,8 @@ final class SpeechController {
             }
             let reason = (error as? SpeechError)?.description ?? "unexpected error"
             fallbackAt = Date()
-            await fallBack(text, sink: sink, because: reason, finish: finish)
+            fellBackWith = fallbackVoice(text)
+            await fallBack(text, voice: fellBackWith ?? "", sink: sink, because: reason, finish: finish)
         }
     }
 
@@ -209,12 +217,12 @@ final class SpeechController {
         if stalled.isSet { throw stallError() }
     }
 
-    /// Stops any cloud audio and speaks the whole message with the system voice.
-    private func fallBack(_ text: String, sink: LazySink, because reason: String,
+    /// Stops any cloud audio and speaks the whole message with a macOS voice.
+    private func fallBack(_ text: String, voice: String, sink: LazySink, because reason: String,
                           finish: (LineStatus) -> Void) async {
         sink.stop()
         do {
-            try await runSay(text, "")
+            try await runSay(text, voice)
             finish(Task.isCancelled ? .interrupted : .fellBack(reason))
         } catch {
             finish(Task.isCancelled ? .interrupted : .failed(reason))
@@ -332,6 +340,23 @@ struct SayVoiceSection: Identifiable, Sendable {
 }
 
 extension SayRunner {
+    /// The macOS voice for a fallback: the one chosen for the macOS engine ("" = system default),
+    /// unless the text has Chinese characters and that voice isn't Chinese; then an installed
+    /// Chinese voice (zh_CN first). An English voice reads Chinese as silence (0.9.1, R2-01).
+    static func fallbackVoice(for text: String, chosen: String, installed: [SayVoice]) -> String {
+        let hasChinese = text.unicodeScalars.contains {
+            (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value)
+        }
+        guard hasChinese else { return chosen }
+        func isChinese(_ voice: SayVoice) -> Bool { voice.locale.hasPrefix("zh") }
+        if !chosen.isEmpty,
+           let listed = installed.first(where: { baseName($0.name) == baseName(chosen) }), isChinese(listed) {
+            return chosen
+        }
+        let chinese = installed.filter(isChinese)
+        return (chinese.first { $0.locale == "zh_CN" } ?? chinese.first)?.name ?? chosen
+    }
+
     /// Lines look like `Albert              en_US    # Hello! My name is Albert.` The name may
     /// contain spaces and parentheses, so: text before "#", last word = locale, rest = name.
     /// `say -v ?` lists some voices twice (0.8.0, Mac mini run); each name is kept once.

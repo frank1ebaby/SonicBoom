@@ -265,3 +265,13 @@ struct LegacyMigration {
         return report
     }
 }
+
+/// Window frames are saved as `NSWindow.frameDescriptor` strings ("x y w h screen…").
+enum SavedFrame {
+    /// The window rect in a saved frame string, or nil if it isn't one.
+    static func rect(from frame: String) -> NSRect? {
+        let numbers = frame.split(separator: " ").prefix(4).compactMap { Double($0) }
+        guard numbers.count == 4, numbers[2] > 0, numbers[3] > 0 else { return nil }
+        return NSRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+    }
+}

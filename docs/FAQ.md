@@ -274,6 +274,7 @@ tests/test_install.sh          # install.sh and uninstall.sh
 tests/test_update.sh           # boom --update for a built copy
 tests/test_release.sh          # packaging and updating a release copy
 tests/test_shell_env.sh        # reading ~/.zshrc settings
+tests/test_accessibility.sh    # a guard for the 0.9.1 accessibility crash
 ```
 
 Releases are built with `scripts/package.sh`, which signs and zips the tagged version. There are no

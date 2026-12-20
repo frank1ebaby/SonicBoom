@@ -17,7 +17,7 @@ extension BoomModel {
 
     /// How to get a newer version, for messages.
     var howToUpdate: String {
-        updatesInApp ? "Click Update Now in Settings ▸ General." : "Run \(Self.updateCommand) in Terminal."
+        updatesInApp ? "Click Update Now in Settings ▸ Updates." : "Run \(Self.updateCommand) in Terminal."
     }
 
     var updateCacheURL: URL { Updates.cacheURL(home: home) }
@@ -90,7 +90,7 @@ extension BoomModel {
                 alert.informativeText = "You have \(currentVersion). Sonic Boom will download the new version, "
                     + "check its signature, and restart."
                 alert.addButton(withTitle: "Update Now")
-                alert.addButton(withTitle: "Later")
+                alert.addButton(withTitle: "Not Now")
             } else {
                 alert.informativeText = "You have \(currentVersion). To update, run this in Terminal:\n\n\(Self.updateCommand)"
                 alert.addButton(withTitle: "Copy Command")
@@ -101,8 +101,7 @@ extension BoomModel {
             alert.messageText = "Couldn't check for updates."
             alert.informativeText = why.prefix(1).uppercased() + why.dropFirst() + "."
         }
-        NSApp.activate(ignoringOtherApps: true)
-        let answer = alert.runModal()
+        let answer = await Self.show(alert)
         guard case .available = result else { return }
         if answer == .alertThirdButtonReturn {
             openSettings(.updates)
@@ -122,6 +121,12 @@ extension BoomModel {
         case .success(let releases):
             releaseNotes = releases
             releaseNotesError = releases.isEmpty ? "No releases yet." : nil
+            // Notes for a release newer than the last check found: check again, so the update
+            // status above them agrees (0.9.1, R2-10).
+            if let newest = releases.first?.version, updatesEnabled, !isCheckingForUpdates,
+               Updates.isNewer(newest, than: updateCache.latestVersion ?? currentVersion) {
+                await checkForUpdatesNow()
+            }
         case .failure:
             releaseNotesError = "Couldn't load the release notes. Check your connection, then Refresh."
         }
@@ -152,9 +157,14 @@ extension BoomModel {
             let alert = NSAlert()
             alert.messageText = "Couldn't update Sonic Boom."
             alert.informativeText = why.prefix(1).uppercased() + why.dropFirst() + ". Nothing was changed."
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
+            await Self.show(alert)
         }
+    }
+
+    /// Shows an alert and waits for its answer while the app keeps answering `boom` (0.9.1, R2-13).
+    @discardableResult
+    static func show(_ alert: NSAlert) async -> NSApplication.ModalResponse {
+        await AlertWindow(alert).answer()
     }
 
     /// Quits, and opens the (new) app at the same path once this process is gone.
@@ -172,7 +182,7 @@ extension BoomModel {
         NSApp.terminate(nil)
     }
 
-    /// The bar's "Later": hide it until a newer version than this one.
+    /// The bar's "Skip This Version": hide it until a newer version than this one.
     func dismissUpdateBar() {
         guard let v = updateBarVersion else { return }
         var cache = updateCache
@@ -186,8 +196,10 @@ extension BoomModel {
     }
 
     /// The newer version to put in a reply to `boom`: always for --status, otherwise once per version.
+    /// --status shows it on stdout without using up the one-time stderr notice (0.9.1, R2-08).
     func updateForReply(status: Bool) -> String? {
         guard updatesEnabled, let v = Updates.available(updateCache, current: currentVersion) else { return nil }
+        if status { return v }
         let firstTime = Updates.pendingNotice(updateCache, current: currentVersion) != nil
         if firstTime {
             var cache = updateCache

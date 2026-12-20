@@ -644,6 +644,13 @@ func testController() async {
     await c.waitForCurrent()
     check(engine.texts.count == 1, "no retry")
     check(says.all.last == "|fail fast", "fell back to say with the system voice \(says.all)")
+    // 0.9.1 (R2-01): the fallback uses the voice the app picks for the text.
+    engine = FakeEngine([.fail(.transport("x"))])
+    (c, statuses) = makeController(engine, says: says, log: log)
+    c.fallbackVoice = { text in text.contains("这") ? "Tingting" : "Daniel" }
+    c.speak("这是本机语音。", engine: .cloud, voice: "")
+    await c.waitForCurrent()
+    check(says.all.last == "Tingting|这是本机语音。", "fallback speaks with the chosen voice \(says.all)")
     check(statuses.all.last == "spoken (macOS built-in voice)", "status fellBack")
 
     engine = FakeEngine([.fail(.server("content_filter"))])
@@ -1047,6 +1054,20 @@ func testSayVoices() {
     check(sections.first?.title == "Chinese (China mainland)" || sections.first?.title == "Chinese (China)",
           "section title in the display language (\(sections.first?.title ?? ""))")
 
+    // 0.9.1 (R2-01): which macOS voice a failed cloud message falls back to.
+    let zh = SayVoice(name: "Tingting", locale: "zh_CN"), tw = SayVoice(name: "Meijia", locale: "zh_TW")
+    let en = SayVoice(name: "Daniel (English (UK))", locale: "en_GB")
+    let all = [en, tw, zh]
+    check(SayRunner.fallbackVoice(for: "Hello", chosen: "Daniel", installed: all) == "Daniel"
+          && SayRunner.fallbackVoice(for: "Hello", chosen: "", installed: all) == "", "English text: the chosen voice (or default)")
+    check(SayRunner.fallbackVoice(for: "早上好。今天是 Friday.", chosen: "Daniel", installed: all) == "Tingting"
+          && SayRunner.fallbackVoice(for: "这是本机语音。", chosen: "", installed: all) == "Tingting",
+          "Chinese text with a non-Chinese voice: an installed Chinese voice, zh_CN first")
+    check(SayRunner.fallbackVoice(for: "这是本机语音。", chosen: "Meijia", installed: all) == "Meijia",
+          "Chinese text with a Chinese voice chosen: kept")
+    check(SayRunner.fallbackVoice(for: "这是本机语音。", chosen: "Daniel", installed: [en]) == "Daniel",
+          "no Chinese voice installed: the chosen voice")
+
     let installed = SayRunner.installedVoices()
     check(installed.count > 10 && installed.contains { $0.locale.hasPrefix("en") }, "real say -v ? parsed (\(installed.count))")
 }
@@ -1159,6 +1180,10 @@ func testHomeAndSettings() {
           "round trip")
     check(perms(home.settingsURL) == 0o600 && perms(home.root) == 0o700, "settings 0600, folder 0700")
     check(!reloaded.compact && reloaded.compactFrame == nil, "compact is off by default")
+    // 0.9.1 (R2-02): a layout's saved rect is read from the frame string itself.
+    check(SavedFrame.rect(from: "239 460 379 156 0 0 1728 1084 ") == NSRect(x: 239, y: 460, width: 379, height: 156)
+          && SavedFrame.rect(from: "1 2 0 4") == nil && SavedFrame.rect(from: "junk") == nil,
+          "saved window rect parsed")
     store.update { $0.compact = true; $0.compactFrame = "5 6 380 160" }
     let compact = SettingsStore(url: home.settingsURL).settings
     check(compact.compact && compact.compactFrame == "5 6 380 160" && compact.windowFrame == "1 2 3 4",
@@ -1381,6 +1406,14 @@ func testDistribution() {
     check(!fm.fileExists(atPath: BoomLink.folder(home: home) + "/.boom.\(getpid()).tmp"), "no temp link left behind")
     check(linkOK(BoomLink.remove(app: a, home: home)) && BoomLink.status(app: a, home: home) == .missing,
           "remove takes away our link (even one to another copy)")
+    // 0.9.1 (R2-14): our link to a copy that's gone (the app was moved) is told apart and repaired.
+    let movedAway = root.appendingPathComponent("Moved/Sonic Boom.app")
+    try? fm.createDirectory(atPath: BoomLink.folder(home: home), withIntermediateDirectories: true)
+    try? fm.createSymbolicLink(atPath: link, withDestinationPath: BoomLink.target(app: movedAway))
+    check(BoomLink.status(app: a, home: home) == .gone(BoomLink.target(app: movedAway)), "a link to a missing copy is gone, not another copy")
+    check(linkOK(BoomLink.install(app: a, home: home)) && BoomLink.status(app: a, home: home) == .installed,
+          "Use This Copy repairs a link to a missing copy")
+    check(linkOK(BoomLink.remove(app: a, home: home)), "removed again")
     let translocated = URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/ABC/d/Sonic Boom.app")
     check(linkError(BoomLink.install(app: translocated, home: home)) == .temporaryLocation
           && BoomLink.status(app: a, home: home) == .missing, "never links to a temporary location")
