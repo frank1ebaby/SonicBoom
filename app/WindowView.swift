@@ -327,10 +327,11 @@ struct ContentView: View {
                     .fixedSize()
                     .help("Copies \(BoomModel.updateCommand) to paste into Terminal.")
             }
-            Button("Later") { model.dismissUpdateBar() }
+            // Not "Later": this hides the bar for this version, unlike the alert's Not Now (0.9.1, R2-12).
+            Button("Skip This Version") { model.dismissUpdateBar() }
                 .controlSize(.small)
                 .fixedSize()
-                .help("Hide this until a newer version comes out.")
+                .help("Hide this until a newer version comes out. Check for Updates… still offers it.")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)

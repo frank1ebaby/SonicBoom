@@ -107,8 +107,10 @@ struct ProvidersSettings: View {
                 """)
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
+                // No .accessibilityLabel here: on selectable text it made SwiftUI resolve the label
+                // through itself forever once the tab was shown again, and an accessibility read
+                // (a computer-use agent) crashed the app (0.9.1). tests/test_accessibility.sh.
                 .textSelection(.enabled)
-                .accessibilityLabel("Environment variable lines for ~/.zshrc")
             } header: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Use environment variables")
@@ -382,6 +384,8 @@ struct VoicesSettings: View {
             Spacer()
             Button("Remove") {
                 drafts.names[key] = nil
+                // "That voice is already saved." no longer holds once it's gone (0.9.1, R2-06).
+                drafts.message[engine.rawValue] = nil
                 model.removeSavedVoice(id, for: engine)
             }
             .accessibilityLabel("Remove \(model.displayVoice(id, for: engine)) from \(engine.label) voices")
@@ -481,7 +485,7 @@ struct GeneralSettings: View {
                 case .missing:
                     Button("Install") { model.installBoomCommand() }
                         .disabled(model.isTemporaryLocation)
-                case .otherCopy:
+                case .otherCopy, .gone:
                     Button("Use This Copy") { model.installBoomCommand() }
                         .disabled(model.isTemporaryLocation)
                         .help("Points boom at this Sonic Boom instead.")
@@ -528,6 +532,7 @@ struct GeneralSettings: View {
         case .installed: return "Installed at \(model.boomLinkPath)"
         case .missing: return "Not installed"
         case .otherCopy(let target): return "Points at another copy: \(target)"
+        case .gone(let target): return "Points at a copy that's no longer there: \(target)"
         case .foreign: return "\(model.boomLinkPath) belongs to something else; left alone."
         }
     }
@@ -541,7 +546,10 @@ struct UpdatesSettings: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Check for updates once a day", isOn: $model.checkForUpdates)
+                // Shows what's in effect: off while SONIC_BOOM_NO_UPDATE_CHECK is set, with the saved
+                // choice kept for when it's removed (0.9.1, R2-11).
+                Toggle("Check for updates once a day",
+                       isOn: Binding(get: { model.updatesEnabled }, set: { model.checkForUpdates = $0 }))
                     .disabled(model.updatesOffByEnvironment)
                     .accessibilityLabel("Check for updates once a day")
                 HStack {

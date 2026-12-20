@@ -4,7 +4,7 @@ What's new in each version of Sonic Boom, newest first. Downloads are on the
 [Releases](https://github.com/frank1ebaby/SonicBoom/releases) page; Sonic Boom shows the same notes
 in **Settings ▸ Updates**.
 
-## 0.9.1
+## 0.9.1 (2026-12-20)
 
 ### Fixes
 
@@ -14,6 +14,21 @@ in **Settings ▸ Updates**.
 - Adding an ElevenLabs voice with a key that can't read voices now says to give the key
   **Voices: Read** access, instead of saying the key wasn't accepted.
 - The README encourages a separate API key just for Sonic Boom, with necessary access only.
+- Fixed a crash when an agent using computer use read Settings ▸ TTS API Providers after
+  switching tabs.
+- While an alert is open (an update, or the boom offer), `boom` keeps working instead of timing out.
+- When a cloud voice fails on Chinese text, the macOS fallback now reads it in a Chinese voice
+  instead of staying silent.
+- Compact and Pin opens at its compact size again, not the full window's.
+- Switching the ElevenLabs model clears the old test result, and the result names the model tested.
+- Removing a saved voice clears the "already saved" warning for it.
+- An ElevenLabs voice that couldn't be checked is saved with a note saying so.
+- Update fixes: `boom --status` no longer uses up the one-time update notice; messages point to
+  Settings ▸ Updates; the daily-check switch shows off when `SONIC_BOOM_NO_UPDATE_CHECK` is set;
+  the window's bar says **Skip This Version** and the alert says **Not Now**; release notes for a
+  newer version trigger a fresh check.
+- If `boom` points at a copy of Sonic Boom that was moved away, Settings says so and the app
+  repairs the link when it opens.
 
 ## 0.9.0 (2026-12-20)
 

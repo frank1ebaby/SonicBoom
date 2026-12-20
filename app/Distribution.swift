@@ -41,8 +41,10 @@ enum BoomLink {
         case installed
         /// Nothing at ~/.local/bin/boom.
         case missing
-        /// Our link, but to another Sonic Boom copy (moved, or an older install).
+        /// Our link, but to another Sonic Boom copy (an older install, or a second one).
         case otherCopy(String)
+        /// Our link, to a copy that isn't there any more (the app was moved, 0.9.1 R2-14).
+        case gone(String)
         /// Something that isn't Sonic Boom's: never touched.
         case foreign
     }
@@ -75,7 +77,8 @@ enum BoomLink {
         // Same app reached through another spelling of the path (e.g. /private/var vs /var).
         let resolved = URL(fileURLWithPath: destination).resolvingSymlinksInPath().path
         let ours = URL(fileURLWithPath: target(app: app)).resolvingSymlinksInPath().path
-        return resolved == ours ? .installed : .otherCopy(destination)
+        if resolved == ours { return .installed }
+        return FileManager.default.fileExists(atPath: destination) ? .otherCopy(destination) : .gone(destination)
     }
 
     /// Creates or repairs the link. Never replaces something that isn't Sonic Boom's.
@@ -84,7 +87,7 @@ enum BoomLink {
         switch status(app: app, home: home) {
         case .installed: return .success(())
         case .foreign: return .failure(.notOurs)
-        case .missing, .otherCopy: break
+        case .missing, .otherCopy, .gone: break
         }
         let fm = FileManager.default
         do {
@@ -108,7 +111,7 @@ enum BoomLink {
         switch status(app: app, home: home) {
         case .missing: return .success(())
         case .foreign: return .failure(.notOurs)
-        case .installed, .otherCopy:
+        case .installed, .otherCopy, .gone:
             guard unlink(path(home: home)) == 0 else {
                 return .failure(.failed("couldn't remove ~/.local/bin/boom (\(String(cString: strerror(errno))))"))
             }

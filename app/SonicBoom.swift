@@ -182,6 +182,7 @@ final class BoomModel: ObservableObject {
         checkForUpdates = saved.checkForUpdates
         updateCache = Updates.loadCache(Updates.cacheURL(home: home))
         controller.onStatus = { [weak self] id, status in self?.lineChanged(id, status) }
+        controller.fallbackVoice = { [weak self] text in self?.fallbackSayVoice(for: text) ?? "" }
         startServer()
         if store.recoveredFromBadFile {
             setStatus("settings.json couldn't be read; it was kept as settings.json.bad and defaults are in use.",
@@ -203,6 +204,13 @@ final class BoomModel: ObservableObject {
         if engine == .say, !voice.isEmpty, let listed = installedSayVoice(matching: voice), listed != voice {
             voice = listed
         }
+    }
+
+    /// The macOS voice a failed cloud message falls back to (see `SayRunner.fallbackVoice`).
+    func fallbackSayVoice(for text: String) -> String {
+        let chosen = store.settings.voices[EngineKind.say.rawValue] ?? ""
+        return SayRunner.fallbackVoice(for: text, chosen: installedSayVoice(matching: chosen) ?? chosen,
+                                       installed: sayVoiceSections.flatMap(\.voices))
     }
 
     /// The installed voice with this name, or with the same name apart from the language suffix.
@@ -307,10 +315,11 @@ final class BoomModel: ObservableObject {
                 switch await ElevenLabsVoices.lookup(id, apiKey: key) {
                 case .success(let found): lookedUp = found
                 case .failure(.notFound): return (false, ElevenLabsVoices.LookupError.notFound.message)
-                case .failure(let error): note = "Saved without a name. \(error.message)"
+                // Saved, but unchecked: say so, so the user decides whether to keep it (0.9.1, R2-04).
+                case .failure(let error): note = "Saved without checking it with ElevenLabs. \(error.message) If it doesn't speak, remove it."
                 }
             } else {
-                note = "Saved without a name. Add your ElevenLabs key, and it's named from ElevenLabs."
+                note = "Saved without checking it with ElevenLabs. Add your ElevenLabs key, and it's checked and named."
             }
         }
         // The list may have changed while looking up.
@@ -343,6 +352,8 @@ final class BoomModel: ObservableObject {
         didSet {
             store.update { [elevenLabsModel] in $0.elevenLabsModel = elevenLabsModel.rawValue }
             refreshKeys()
+            // A test result belongs to the model it ran with (0.9.1, R2-05).
+            if oldValue != elevenLabsModel { keyMessages[.elevenlabs] = nil }
         }
     }
 
@@ -431,20 +442,20 @@ final class BoomModel: ObservableObject {
 
         let current = window.frame
         let saved = compact ? store.settings.compactFrame : store.settings.windowFrame
-        let target: NSRect
-        if let saved {
-            window.setFrame(from: saved)
-            target = window.frame
-        } else {
-            let size = compact ? Self.compactSize : NSSize(width: 600, height: 580)
-            target = NSRect(x: current.minX, y: current.maxY - size.height, width: size.width, height: size.height)
-            window.setFrame(target, display: true)
-        }
-        // If the old layout's minimum size pushed the window back out, set it again once the new
-        // layout is in place.
-        DispatchQueue.main.async { [weak window] in
-            guard let window, window.frame.size != target.size else { return }
-            window.setFrame(target, display: true)
+        let size = compact ? Self.compactSize : NSSize(width: 600, height: 580)
+        // The saved rect itself, not the window's frame after setting it: the old layout's minimum
+        // size may already have pushed that out (0.9.1, R2-02: compact reopened at 544 × 492).
+        let fresh = NSRect(x: current.minX, y: current.maxY - size.height, width: size.width, height: size.height)
+        var target = saved.flatMap(SavedFrame.rect(from:)) ?? fresh
+        // A frame saved on a screen that's gone isn't restored off-screen.
+        if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(target) }) { target = fresh }
+        window.setFrame(target, display: true)
+        // Set it again once SwiftUI has swapped the layout and its minimum size.
+        for delay in [0.0, 0.15, 0.4] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak window] in
+                guard let window, window.frame != target else { return }
+                window.setFrame(target, display: true)
+            }
         }
     }
     private var frameSaver: FrameSaver?
@@ -549,6 +560,13 @@ final class BoomModel: ObservableObject {
         keyMessages[engine] = KeyMessage(text, isError: isError)
     }
 
+    /// What a test ran with, for its result: ElevenLabs names its model (0.9.1, R2-05).
+    private func testedName(_ engine: EngineKind) -> String {
+        engine == .elevenlabs ? "\(engine.label) \(elevenLabsModel.label)" : engine.label
+    }
+    /// The name each running test reports its result under.
+    private var keyTestNames: [UUID: String] = [:]
+
     /// Speaks a short line with `engine`. The user judges it by ear; Settings shows only a failure.
     func testKey(_ engine: EngineKind) {
         guard keySource(engine) != .none else {
@@ -559,6 +577,7 @@ final class BoomModel: ObservableObject {
         let (result, id) = start(text, engine: engine, voice: savedVoice(for: engine), fromCLI: false)
         if let id {
             keyTests[id] = engine
+            keyTestNames[id] = testedName(engine)
             keyMessages[engine] = nil   // the user hears the result; only a failure is shown
         } else {
             keyMessages[engine] = KeyMessage(result == "muted" ? "Muted: turn off Mute to test." : "Couldn't start the test.",
@@ -650,12 +669,13 @@ final class BoomModel: ObservableObject {
         let engine = lines[index].engine
         if let tested = keyTests[id], status != .speaking {
             keyTests[id] = nil
+            let testedName = keyTestNames.removeValue(forKey: id) ?? tested.label
             // A reason may end in its own full stop (a 3.0 voice refusal does, 0.8.0).
             func sentence(_ reason: String) -> String { reason.hasSuffix(".") ? String(reason.dropLast()) : reason }
             switch status {
             case .spoken:
                 // The result shows here too, for anyone who missed the audio (0.8.0).
-                keyMessages[tested] = KeyMessage("Test spoken with \(tested.label).")
+                keyMessages[tested] = KeyMessage("Test spoken with \(testedName).")
             case .fellBack(let reason):
                 keyMessages[tested] = KeyMessage("Failed: \(sentence(reason)). The macOS built-in voice read it instead.", isError: true)
             case .failed(let reason): keyMessages[tested] = KeyMessage("Failed: \(sentence(reason)).", isError: true)
