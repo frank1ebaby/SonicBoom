@@ -145,13 +145,14 @@ try
     Note($"window ready after {clock.Elapsed.TotalSeconds:0.0} s on {RuntimeInformation.OSDescription} {RuntimeInformation.OSArchitecture}");
     Note("voices: " + File.ReadLines(Path.Combine(home, "logs", "app.log")).Last(l => l.Contains("voices:")).Split("voices:")[1]);
     Shot("1-full");
+    Note("in front: " + Input.State());
     Check(Need("TextToSpeak").Current.Name == "Text to speak", "the text box has its name");
     Check(Find("Speak")!.Current is { Name: "Speak", IsEnabled: false }, "Speak waits for text");
 
     Console.WriteLine("• Typing like an agent");
     Focus();
     Input.Type("Hello from the keyboard");
-    Check(Until(() => BoxText() == "Hello from the keyboard"), "typed text arrives", BoxText());
+    Check(Until(() => BoxText() == "Hello from the keyboard"), "typed text arrives", $"box '{BoxText()}', {Input.State()}");
     Shot("2-typed");
     Input.Press(0x0D);
     Check(Heard("Hello from the keyboard"), "Enter speaks it with a Windows voice", string.Join(" | ", Recent()) + Status());
@@ -227,8 +228,11 @@ try
         Thread.Sleep(2500);
         Shot("5-compact");
         Focus();
-        Input.Type("Typed while pinned\r");
-        Check(Until(() => Run(boom, ["--status"]).Out.Contains("compact: yes") && BoxText() == ""), "typing works while pinned", BoxText());
+        Input.Type("Typed while pinned");
+        Check(Until(() => BoxText() == "Typed while pinned"), "typing arrives while pinned", $"box '{BoxText()}', {Input.State()}");
+        Input.Press(0x0D);
+        Check(Until(() => BoxText() == "" && Need("Status").Current.Name.StartsWith("Status: Speaking")), "Enter speaks while pinned", $"box '{BoxText()}', {Status()}");
+        Check(Run(boom, ["--status"]).Out.Contains("compact: yes"), "boom --status says it's pinned");
         foreach (var p in Process.GetProcessesByName("notepad")) using (p) { try { p.Kill(); } catch (Exception) { } }
     }
     var desktops = Desktops.Create();

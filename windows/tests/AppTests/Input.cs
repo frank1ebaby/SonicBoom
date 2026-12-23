@@ -38,7 +38,23 @@ static class Input
 
     private static InputEvent Key(int key, char c, uint flags) =>
         new() { Type = 1, Keyboard = new() { Key = (ushort)key, Scan = c, Flags = flags } };
-    private static void Send(params InputEvent[] events) => SendInput((uint)events.Length, events, Marshal.SizeOf<InputEvent>());
+    private static int refused;
+    private static void Send(params InputEvent[] events)
+    {
+        if (SendInput((uint)events.Length, events, Marshal.SizeOf<InputEvent>()) != events.Length) refused = Marshal.GetLastPInvokeError() is var error and not 0 ? error : -1;
+    }
+
+    /// <summary>What has the keyboard, and whether Windows turned any input away: for failure messages.</summary>
+    public static string State()
+    {
+        var front = GetForegroundWindow();
+        var (title, kind) = (new char[200], new char[200]);
+        var (t, k) = (GetWindowText(front, title, 200), GetClassName(front, kind, 200));
+        GetWindowThreadProcessId(front, out var process);
+        var name = "?";
+        try { name = System.Diagnostics.Process.GetProcessById((int)process).ProcessName; } catch (ArgumentException) { }
+        return $"front window '{new string(title, 0, t)}' ({new string(kind, 0, k)}, {name}), input refused: {(refused == 0 ? "no" : $"error {refused}")}";
+    }
 
     [StructLayout(LayoutKind.Explicit, Size = 40)]
     private struct InputEvent
@@ -50,7 +66,11 @@ static class Input
     [StructLayout(LayoutKind.Sequential)] private struct MouseEvent { public int X, Y; public uint Data, Flags, Time; public nint Extra; }
     [StructLayout(LayoutKind.Sequential)] private struct KeyEvent { public ushort Key, Scan; public uint Flags, Time; public nint Extra; }
 
-    [DllImport("user32.dll")] private static extern uint SendInput(uint count, InputEvent[] events, int size);
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(nint window, char[] text, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(nint window, char[] text, int size);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint process);
+    [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, InputEvent[] events, int size);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(nint window, int index);
 }
