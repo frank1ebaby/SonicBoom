@@ -110,6 +110,25 @@ void Focus()
     Input.Click((int)(box.X + box.Width / 2), (int)(box.Y + box.Height - 12));
     Thread.Sleep(150);
 }
+/// <summary>
+/// Puts away what a fresh Windows opens over the desktop by itself (Start, Search, a WSL update prompt),
+/// until Sonic Boom has stayed in front for 3 seconds. Only ever Esc and minimize: nothing is accepted.
+/// </summary>
+void ClearDesktop()
+{
+    var calm = 0;
+    for (var i = 0; i < 60 && calm < 6; i++, Thread.Sleep(500))
+    {
+        if (Input.FrontProcess() == running!.Id) { calm++; continue; }
+        calm = 0;
+        Note("putting away: " + Input.State());
+        Input.Press(0x1B);
+        if (Input.FrontProcess() != running.Id) Input.MinimizeFront();
+        Thread.Sleep(300);
+        ((WindowPattern)window.GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Normal);
+        window.SetFocus();
+    }
+}
 void Shot(string name)
 {
     Thread.Sleep(400);
@@ -144,6 +163,7 @@ try
     Start();
     Note($"window ready after {clock.Elapsed.TotalSeconds:0.0} s on {RuntimeInformation.OSDescription} {RuntimeInformation.OSArchitecture}");
     Note("voices: " + File.ReadLines(Path.Combine(home, "logs", "app.log")).Last(l => l.Contains("voices:")).Split("voices:")[1]);
+    if (onGitHub) ClearDesktop();
     Shot("1-full");
     Note("in front: " + Input.State());
     Check(Need("TextToSpeak").Current.Name == "Text to speak", "the text box has its name");

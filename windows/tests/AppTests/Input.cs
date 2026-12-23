@@ -44,6 +44,13 @@ static class Input
         if (SendInput((uint)events.Length, events, Marshal.SizeOf<InputEvent>()) != events.Length) refused = Marshal.GetLastPInvokeError() is var error and not 0 ? error : -1;
     }
 
+    public static int FrontProcess()
+    {
+        GetWindowThreadProcessId(GetForegroundWindow(), out var process);
+        return (int)process;
+    }
+    public static void MinimizeFront() => ShowWindowAsync(GetForegroundWindow(), 6);
+
     /// <summary>What has the keyboard, and whether Windows turned any input away: for failure messages.</summary>
     public static string State()
     {
@@ -67,6 +74,7 @@ static class Input
     [StructLayout(LayoutKind.Sequential)] private struct KeyEvent { public ushort Key, Scan; public uint Flags, Time; public nint Extra; }
 
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint window, int how);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(nint window, char[] text, int size);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(nint window, char[] text, int size);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint process);
