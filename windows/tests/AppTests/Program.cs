@@ -76,7 +76,12 @@ Process Launch(string file, string[] arguments, bool capture, Dictionary<string,
     return (process.ExitCode, o.Result + e.Result, clock.Elapsed.TotalSeconds);
 }
 AutomationElement? Find(string id) => window.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, id));
-AutomationElement Need(string id) => Find(id) ?? throw new InvalidOperationException($"no control {id}");
+/// <summary>Looks again for up to 5 seconds: right after a change, Windows' list of controls can lag behind the screen.</summary>
+AutomationElement Need(string id)
+{
+    AutomationElement? found = null;
+    return Until(() => (found = Find(id)) is not null, 5) ? found! : throw new InvalidOperationException($"no control {id}");
+}
 void Click(string id) => ((InvokePattern)Need(id).GetCurrentPattern(InvokePattern.Pattern)).Invoke();
 string BoxText() => ((ValuePattern)Need("TextToSpeak").GetCurrentPattern(ValuePattern.Pattern)).Current.Value;
 string Status() => Need("Status").Current.Name;
