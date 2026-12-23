@@ -117,6 +117,15 @@ void Shot(string name)
     using var picture = new Bitmap(area.Width, area.Height);
     using (var graphics = Graphics.FromImage(picture)) graphics.CopyFromScreen(area.Location, Point.Empty, area.Size);
     picture.Save(Path.Combine(output, name + ".png"));
+    if (!onGitHub) return;
+    // A small copy in the log too, for reviewers who can read logs but not download artifacts.
+    var scale = Math.Min(1, 1100.0 / area.Width);
+    using var small = new Bitmap(picture, (int)(area.Width * scale), (int)(area.Height * scale));
+    using var bytes = new MemoryStream();
+    small.Save(bytes, System.Drawing.Imaging.ImageFormat.Jpeg);
+    Console.WriteLine($"::group::screenshot {name}");
+    foreach (var line in Convert.ToBase64String(bytes.ToArray()).Chunk(2000)) Console.WriteLine($"shot:{name}:{new string(line)}");
+    Console.WriteLine("::endgroup::");
 }
 int Loudest()
 {
