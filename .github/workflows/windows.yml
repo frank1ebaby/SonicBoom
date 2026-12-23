@@ -51,6 +51,26 @@ jobs:
           key: windows-${{ github.run_id }}-${{ github.run_attempt }}
           enableCrossOsArchive: true
           fail-on-cache-miss: true
+      - name: Clear the desktop
+        if: matrix.os == 'windows-11-arm'
+        shell: pwsh
+        run: |
+          # This fresh Windows 11 shows its first-run privacy page over everything, and that page takes every
+          # key press. Close it, answering nothing. Then use dark mode, so both looks get screenshots.
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE'
+          New-Item $policy -Force | Out-Null
+          Set-ItemProperty $policy DisablePrivacyExperience 1 -Type DWord
+          $quiet = 0
+          for ($i = 0; $i -lt 40 -and $quiet -lt 5; $i++) {
+            $page = Get-Process WWAHost -ErrorAction SilentlyContinue
+            if ($page) { $page | Stop-Process -Force; "closed the first-run page"; $quiet = 0 } else { $quiet++ }
+            Start-Sleep 1
+          }
+          if (!(Get-Process explorer -ErrorAction SilentlyContinue)) { 'starting the desktop'; Start-Process explorer; Start-Sleep 5 }
+          $theme = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+          New-Item $theme -Force | Out-Null
+          Set-ItemProperty $theme AppsUseLightTheme 0 -Type DWord
+          Set-ItemProperty $theme SystemUsesLightTheme 0 -Type DWord
       - name: Install, silently
         shell: pwsh
         run: |
