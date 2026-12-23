@@ -1,0 +1,205 @@
+<Window x:Class="SonicBoom.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:SonicBoom"
+        Title="Sonic Boom" Icon="SonicBoom.ico" Width="600" Height="580" FontSize="14">
+  <!-- The same layout as app/WindowView.swift. Built for people and for agents driving the PC through
+       accessibility and screenshots: every control has plain visible text that matches its name. -->
+  <Window.Resources>
+    <BooleanToVisibilityConverter x:Key="Shown" />
+    <Style x:Key="Quiet" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style x:Key="Dot" TargetType="Ellipse">
+      <Setter Property="Width" Value="8" />
+      <Setter Property="Height" Value="8" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Fill" Value="{DynamicResource SystemFillColorSuccessBrush}" />
+    </Style>
+    <Style x:Key="Line" TargetType="Border">
+      <Setter Property="BorderBrush" Value="{DynamicResource DividerStrokeColorDefaultBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+    </Style>
+  </Window.Resources>
+
+  <Grid x:Name="Layout">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition x:Name="RecentRow" Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <!-- The text box, in both layouts -->
+    <Grid x:Name="BoxArea" Margin="16,16,16,0" Height="140">
+      <TextBox x:Name="Box" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+               VerticalContentAlignment="Top" Padding="8" FontSize="14"
+               Text="{Binding Draft, UpdateSourceTrigger=PropertyChanged}"
+               AutomationProperties.Name="Text to speak" AutomationProperties.AutomationId="TextToSpeak"
+               AutomationProperties.HelpText="Type and press Enter to speak."
+               PreviewKeyDown="BoxKeyDown" PreviewTextInput="BoxTextInput"
+               TextChanged="PlaceHint" SizeChanged="PlaceHint" ScrollViewer.ScrollChanged="PlaceHint" />
+      <Canvas IsHitTestVisible="False" ClipToBounds="True">
+        <local:Decoration x:Name="Hint" FontSize="14" Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+      </Canvas>
+    </Grid>
+
+    <!-- Engine, count, Stop speaking, Speak -->
+    <DockPanel x:Name="SpeakRow" Grid.Row="1" Margin="16,10,16,14" LastChildFill="False">
+      <TextBlock Text="Engine" VerticalAlignment="Center" Margin="0,0,10,0" />
+      <ComboBox ItemsSource="{Binding EngineLabels}" SelectedItem="{Binding EngineLabel}" MinWidth="190"
+                AutomationProperties.Name="Voice engine" AutomationProperties.AutomationId="Engine" />
+      <Button DockPanel.Dock="Right" Content="Speak" Style="{DynamicResource AccentButtonStyle}" Click="Speak"
+              IsEnabled="{Binding CanSpeak}" AutomationProperties.AutomationId="Speak" />
+      <Button DockPanel.Dock="Right" Content="Stop speaking" Margin="0,0,10,0" Click="StopSpeaking"
+              IsEnabled="{Binding IsSpeaking}" AutomationProperties.AutomationId="Stop" />
+      <TextBlock DockPanel.Dock="Right" Text="{Binding CountText}" VerticalAlignment="Center" Margin="0,0,12,0"
+                 AutomationProperties.Name="{Binding CountLabel}">
+        <TextBlock.Style>
+          <Style TargetType="TextBlock" BasedOn="{StaticResource Quiet}">
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding IsTooLong}" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </TextBlock.Style>
+      </TextBlock>
+    </DockPanel>
+
+    <!-- Voice, Mute and one line of explanation -->
+    <Border x:Name="VoiceRow" Grid.Row="2" Style="{StaticResource Line}" Padding="16,12">
+      <StackPanel>
+        <DockPanel LastChildFill="False">
+          <TextBlock Text="Voice" VerticalAlignment="Center" Margin="0,0,10,0" />
+          <ComboBox Width="313" IsEditable="True" IsTextSearchEnabled="False" ItemsSource="{Binding CloudVoiceNames}"
+                    Text="{Binding CloudVoice, UpdateSourceTrigger=PropertyChanged}"
+                    Visibility="{Binding IsCloud, Converter={StaticResource Shown}}"
+                    AutomationProperties.Name="Voice" AutomationProperties.AutomationId="CloudVoice" />
+          <ComboBox Width="313" ItemsSource="{Binding SayVoiceNames}" SelectedItem="{Binding SayVoice}"
+                    Visibility="{Binding IsSay, Converter={StaticResource Shown}}"
+                    AutomationProperties.Name="Windows voice" AutomationProperties.AutomationId="SayVoice" />
+          <CheckBox DockPanel.Dock="Right" Content="Mute" IsChecked="{Binding Muted}" VerticalAlignment="Center"
+                    MinWidth="0" AutomationProperties.AutomationId="Mute" />
+        </DockPanel>
+        <TextBlock Text="{Binding NoteText}" TextWrapping="Wrap" Margin="0,8,0,0">
+          <TextBlock.Style>
+            <Style TargetType="TextBlock" BasedOn="{StaticResource Quiet}">
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding NoteWarns}" Value="True">
+                  <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </TextBlock.Style>
+        </TextBlock>
+      </StackPanel>
+    </Border>
+
+    <!-- Recent -->
+    <Border x:Name="Recent" Grid.Row="3" Style="{StaticResource Line}">
+      <DockPanel>
+        <DockPanel DockPanel.Dock="Top" Margin="16,8,16,4" LastChildFill="False">
+          <TextBlock Text="RECENT" FontWeight="SemiBold" VerticalAlignment="Center" Style="{StaticResource Quiet}" />
+          <Button DockPanel.Dock="Right" Content="Clear history" Click="ClearHistory" FontSize="12" Padding="8,3"
+                  IsEnabled="{Binding HasLines}" />
+        </DockPanel>
+        <Grid>
+          <TextBlock Text="Nothing spoken yet. The last 10 messages appear here until the app quits."
+                     HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="16"
+                     Foreground="{DynamicResource TextFillColorSecondaryBrush}">
+            <TextBlock.Style>
+              <Style TargetType="TextBlock">
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding HasLines}" Value="True">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </TextBlock.Style>
+          </TextBlock>
+          <ListBox ItemsSource="{Binding Lines}" Background="Transparent" BorderThickness="0" Margin="8,0"
+                   HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                   Visibility="{Binding HasLines, Converter={StaticResource Shown}}"
+                   AutomationProperties.Name="Recently spoken" AutomationProperties.AutomationId="Recent">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Margin="0,2">
+                  <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding Time}" Style="{StaticResource Quiet}" Margin="8,0,0,0" />
+                    <TextBlock Text="{Binding Text}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="40" />
+                  </DockPanel>
+                  <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                    <Ellipse Margin="0,0,6,0">
+                      <Ellipse.Style>
+                        <Style TargetType="Ellipse" BasedOn="{StaticResource Dot}">
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding Tone}" Value="Speaking"><Setter Property="Fill" Value="{DynamicResource AccentFillColorDefaultBrush}" /></DataTrigger>
+                            <DataTrigger Binding="{Binding Tone}" Value="Muted"><Setter Property="Fill" Value="{DynamicResource TextFillColorTertiaryBrush}" /></DataTrigger>
+                            <DataTrigger Binding="{Binding Tone}" Value="Warning"><Setter Property="Fill" Value="{DynamicResource SystemFillColorCautionBrush}" /></DataTrigger>
+                            <DataTrigger Binding="{Binding Tone}" Value="Error"><Setter Property="Fill" Value="{DynamicResource SystemFillColorCriticalBrush}" /></DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </Ellipse.Style>
+                    </Ellipse>
+                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Quiet}" />
+                    <TextBlock Text=" · boom" Style="{StaticResource Quiet}" Visibility="{Binding FromBoom, Converter={StaticResource Shown}}" />
+                  </StackPanel>
+                  <TextBlock Text="{Binding Extra}" TextWrapping="Wrap">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock" BasedOn="{StaticResource Quiet}">
+                        <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                        <Style.Triggers><DataTrigger Binding="{Binding Extra}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Grid>
+      </DockPanel>
+    </Border>
+
+    <!-- Status; in the compact layout this is the row under the text box -->
+    <Border x:Name="StatusRow" Grid.Row="4" Style="{StaticResource Line}" Padding="16,8">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+          <Button x:Name="SettingsButton" Content="Settings" Margin="8,0,0,0" Click="OpenSettings" AutomationProperties.AutomationId="Settings" />
+          <Button x:Name="CompactButton" Content="Compact and Pin" Margin="8,0,0,0" Click="ToggleCompact"
+                  ToolTip="Shrink to just the text box, floating above other apps." AutomationProperties.AutomationId="CompactAndPin" />
+          <Button x:Name="ExpandButton" Content="Expand" Margin="8,0,0,0" Click="ToggleCompact"
+                  ToolTip="Back to the full window, which stops floating above other apps." AutomationProperties.AutomationId="Expand" />
+          <Button x:Name="CompactSpeak" Content="Speak" Margin="8,0,0,0" Style="{DynamicResource AccentButtonStyle}" Click="Speak"
+                  IsEnabled="{Binding CanSpeak}" AutomationProperties.AutomationId="CompactSpeak" />
+        </StackPanel>
+        <Ellipse Margin="0,0,8,0">
+          <Ellipse.Style>
+            <Style TargetType="Ellipse" BasedOn="{StaticResource Dot}">
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding StatusTone}" Value="Speaking"><Setter Property="Fill" Value="{DynamicResource AccentFillColorDefaultBrush}" /></DataTrigger>
+                <DataTrigger Binding="{Binding StatusTone}" Value="Muted"><Setter Property="Fill" Value="Gold" /></DataTrigger>
+                <DataTrigger Binding="{Binding StatusTone}" Value="Warning"><Setter Property="Fill" Value="{DynamicResource SystemFillColorCautionBrush}" /></DataTrigger>
+                <DataTrigger Binding="{Binding StatusTone}" Value="Error"><Setter Property="Fill" Value="{DynamicResource SystemFillColorCriticalBrush}" /></DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </Ellipse.Style>
+        </Ellipse>
+        <TextBlock Text="{Binding Status}" ToolTip="{Binding Status}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                   AutomationProperties.Name="{Binding StatusLabel}" AutomationProperties.AutomationId="Status"
+                   AutomationProperties.LiveSetting="Polite">
+          <TextBlock.Style>
+            <Style TargetType="TextBlock" BasedOn="{StaticResource Quiet}">
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding StatusTone}" Value="Warning"><Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" /></DataTrigger>
+                <DataTrigger Binding="{Binding StatusTone}" Value="Error"><Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" /></DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </TextBlock.Style>
+        </TextBlock>
+      </DockPanel>
+    </Border>
+  </Grid>
+</Window>

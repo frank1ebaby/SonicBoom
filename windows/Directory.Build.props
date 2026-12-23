@@ -1,0 +1,23 @@
+<Project>
+  <!-- Shared by every project. The version is Windows' own (releases are tagged windows-v<version>). -->
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <InformationalVersion>0.1.0-test1</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>Sonic Boom</Product>
+    <Company>Sonic Boom</Company>
+    <Copyright>MIT License</Copyright>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Lets Linux and macOS build the Windows projects. -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- Everything built goes in windows/build (git-ignored). -->
+    <UseArtifactsOutput>true</UseArtifactsOutput>
+    <ArtifactsPath>$(MSBuildThisFileDirectory)build</ArtifactsPath>
+  </PropertyGroup>
+</Project>

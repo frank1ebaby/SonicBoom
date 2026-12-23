@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Sonic Boom window: WPF, with Windows 11's own look (ThemeMode). No third-party packages. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- The Windows SDK part gives access to the built-in voices (Windows.Media.SpeechSynthesis). -->
+    <TargetFramework>net10.0-windows10.0.22000.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>SonicBoom</RootNamespace>
+    <AssemblyTitle>Sonic Boom</AssemblyTitle>
+    <ApplicationIcon>SonicBoom.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <StartupObject>SonicBoom.Program</StartupObject>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../SonicBoom.Core/SonicBoom.Core.csproj" />
+    <Resource Include="SonicBoom.ico" />
+  </ItemGroup>
+</Project>

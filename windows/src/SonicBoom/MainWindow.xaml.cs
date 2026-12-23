@@ -1,0 +1,179 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Threading;
+
+namespace SonicBoom;
+
+public partial class MainWindow : Window
+{
+    private static readonly Size FullSize = new(600, 580), CompactSize = new(380, 180);
+    private readonly AppModel model;
+    private readonly DispatcherTimer follow, saveFrame;
+    private SettingsWindow? settings;
+
+    public MainWindow(AppModel model)
+    {
+        this.model = model;
+        DataContext = model;
+        InitializeComponent();
+        // Checks for a desktop switch; it runs only while pinned.
+        follow = new DispatcherTimer(TimeSpan.FromMilliseconds(300), DispatcherPriority.Background,
+            (_, _) => VirtualDesktops.Follow(new WindowInteropHelper(this).Handle), Dispatcher) { IsEnabled = false };
+        saveFrame = new DispatcherTimer(TimeSpan.FromMilliseconds(400), DispatcherPriority.Background, (_, _) => SaveFrame(), Dispatcher) { IsEnabled = false };
+        ShowLayout(first: true);
+        model.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(AppModel.Compact)) ShowLayout(first: false);
+        };
+        LocationChanged += (_, _) => FrameChanged();
+        SizeChanged += (_, _) => FrameChanged();
+        Closing += (_, _) => SaveFrame();
+        Loaded += (_, _) => { Box.Focus(); PlaceHint(this, EventArgs.Empty); };
+        InputBindings.Add(new KeyBinding(new Command(() => OpenSettings(this, new())), Key.OemComma, ModifierKeys.Control));
+    }
+
+    private sealed class Command(Action run) : ICommand
+    {
+        public event EventHandler? CanExecuteChanged { add { } remove { } }
+        public bool CanExecute(object? parameter) => true;
+        public void Execute(object? parameter) => run();
+    }
+
+    // The text box
+
+    /// <summary>Enter speaks; Shift+Enter or Alt+Enter adds a line. (An input method's own Enter never gets here.)</summary>
+    private void BoxKeyDown(object sender, KeyEventArgs e)
+    {
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key != Key.Enter) return;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) return; // the text box adds the line itself
+        e.Handled = true;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt)) Box.SelectedText = Environment.NewLine;
+        else Send();
+        if (Box.SelectionLength > 0) Box.CaretIndex = Box.SelectionStart + Box.SelectionLength;
+    }
+
+    /// <summary>Agents may "type" Enter as a line-break character instead of pressing the key: treat it as Enter.</summary>
+    private void BoxTextInput(object sender, TextCompositionEventArgs e)
+    {
+        if (e.Text is not ("\n" or "\r" or "\r\n") || Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) return;
+        e.Handled = true;
+        Send();
+    }
+
+    private void Send()
+    {
+        model.SpeakDraft();
+        Box.Focus();
+    }
+
+    /// <summary>"Press Enter ↩ to speak", in gray right after the text, so the hint never goes away.</summary>
+    private void PlaceHint(object sender, EventArgs e) => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+    {
+        var empty = Box.Text.Length == 0;
+        Hint.Text = empty ? "Type and press Enter ↩ to speak" : "Press Enter ↩ to speak";
+        var end = Box.GetRectFromCharacterIndex(Box.Text.Length);
+        if (end.IsEmpty) { Hint.Visibility = Visibility.Hidden; return; }
+        Hint.Visibility = Visibility.Visible;
+        Hint.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var left = end.X + (empty ? 2 : 8);
+        var top = end.Y;
+        if (left + Hint.DesiredSize.Width > Box.ActualWidth - 16) // no room on this line: the next one
+        {
+            left = Box.GetRectFromCharacterIndex(0).X + 2;
+            top += end.Height;
+        }
+        Canvas.SetLeft(Hint, left);
+        Canvas.SetTop(Hint, top);
+    });
+
+    private void Speak(object sender, RoutedEventArgs e) => Send();
+    private void StopSpeaking(object sender, RoutedEventArgs e) => model.StopSpeaking();
+    private void ClearHistory(object sender, RoutedEventArgs e) => model.ClearHistory();
+
+    private void OpenSettings(object sender, RoutedEventArgs e)
+    {
+        if (settings is null)
+        {
+            settings = new SettingsWindow(model) { Owner = this }; // owned: never hidden behind the pinned window
+            settings.Closed += (_, _) => settings = null;
+            settings.Show();
+        }
+        settings.Activate();
+    }
+
+    // Compact and Pin
+
+    private void ToggleCompact(object sender, RoutedEventArgs e)
+    {
+        SaveFrame();
+        model.Compact = !model.Compact;
+        Box.Focus();
+    }
+
+    private bool switching;
+
+    private void ShowLayout(bool first)
+    {
+        switching = true;
+        var compact = model.Compact;
+        if (WindowState != WindowState.Normal) WindowState = WindowState.Normal;
+        Visibility Only(bool when) => when ? Visibility.Visible : Visibility.Collapsed;
+        SpeakRow.Visibility = VoiceRow.Visibility = Recent.Visibility = CompactButton.Visibility = SettingsButton.Visibility = Only(!compact);
+        ExpandButton.Visibility = CompactSpeak.Visibility = Only(compact);
+        // Compact: the text box takes the space Recent has in the full window.
+        Grid.SetRow(BoxArea, compact ? 3 : 0);
+        BoxArea.Height = compact ? double.NaN : 140;
+        BoxArea.Margin = compact ? new Thickness(10, 10, 10, 0) : new Thickness(16, 16, 16, 0);
+        StatusRow.Padding = compact ? new Thickness(10, 8, 10, 10) : new Thickness(16, 8, 16, 8);
+        StatusRow.BorderThickness = new Thickness(0, compact ? 0 : 1, 0, 0);
+        (MinWidth, MinHeight) = compact ? (330, 150) : (560, 500);
+        Topmost = compact;
+        follow.IsEnabled = compact;
+
+        var size = compact ? CompactSize : FullSize;
+        var saved = Frame(compact ? model.Store.Settings.CompactFrame : model.Store.Settings.WindowFrame);
+        if (saved is { } frame) (Left, Top, Width, Height) = (frame.X, frame.Y, Math.Max(frame.Width, MinWidth), Math.Max(frame.Height, MinHeight));
+        else (Width, Height) = (size.Width, size.Height); // keeps the top-left corner
+        if (first && saved is null) WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        switching = false;
+    }
+
+    /// <summary>A saved "x y width height", unless it's nonsense or on a screen that's gone.</summary>
+    private static Rect? Frame(string? text)
+    {
+        var numbers = (text ?? "").Split(' ').Select(n => double.TryParse(n, CultureInfo.InvariantCulture, out var v) && double.IsFinite(v) ? v : -1e9).ToArray();
+        if (numbers.Length != 4 || numbers[2] <= 0 || numbers[3] <= 0) return null;
+        var frame = new Rect(numbers[0], numbers[1], numbers[2], numbers[3]);
+        var screens = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
+                               SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
+        var visible = Rect.Intersect(frame, screens);
+        return !visible.IsEmpty && visible.Width >= 80 && visible.Height >= 40 ? frame : null;
+    }
+
+    private void FrameChanged()
+    {
+        if (switching || !IsLoaded) return;
+        saveFrame.Stop();
+        saveFrame.Start();
+    }
+
+    private void SaveFrame()
+    {
+        saveFrame.Stop();
+        if (!IsLoaded || WindowState != WindowState.Normal) return;
+        var frame = string.Create(CultureInfo.InvariantCulture, $"{Left:0.#} {Top:0.#} {ActualWidth:0.#} {ActualHeight:0.#}");
+        var now = model.Store.Settings;
+        model.Store.Update(model.Compact ? now with { CompactFrame = frame } : now with { WindowFrame = frame });
+    }
+}
+
+/// <summary>Text for the eye only: agents and screen readers get the same words from the text box itself.</summary>
+public sealed class Decoration : TextBlock
+{
+    protected override AutomationPeer? OnCreateAutomationPeer() => null;
+}

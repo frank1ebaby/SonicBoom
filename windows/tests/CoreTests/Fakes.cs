@@ -1,0 +1,121 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Text;
+using SonicBoom;
+
+sealed class SilentSink : IAudioSink
+{
+    public int Bytes;
+    public bool Stopped;
+    public void Enqueue(byte[] pcm) => Interlocked.Add(ref Bytes, pcm.Length);
+    public Task FinishAsync() => Task.CompletedTask;
+    public void Stop() => Stopped = true;
+}
+
+/// <summary>Plays one scripted step per message.</summary>
+sealed class FakeEngine(params Func<Action<byte[]>, CancellationToken, Task>[] steps) : IPcmEngine
+{
+    public readonly List<string> Texts = [];
+
+    public Task SynthesizeAsync(string text, Action<byte[]> onAudio, CancellationToken cancel)
+    {
+        Texts.Add(text);
+        return steps[Math.Min(Texts.Count, steps.Length) - 1](onAudio, cancel);
+    }
+
+    public static Func<Action<byte[]>, CancellationToken, Task> Audio(int bytes) =>
+        (send, _) => { send(new byte[bytes]); return Task.CompletedTask; };
+    public static Task Hang(Action<byte[]> send, CancellationToken cancel) => Task.Delay(Timeout.Infinite, cancel);
+    public static Task AudioThenHang(Action<byte[]> send, CancellationToken cancel) { send(new byte[2]); return Hang(send, cancel); }
+    public static Task Fail(Action<byte[]> send, CancellationToken cancel) => throw SpeechException.Transport("x");
+    public static Func<Action<byte[]>, CancellationToken, Task> Drip(int chunks, int every) => async (send, cancel) =>
+    {
+        for (var i = 0; i < chunks; i++) { send(new byte[2]); await Task.Delay(every, cancel); }
+    };
+}
+
+/// <summary>A local WebSocket server that answers each text message with what `Reply` returns.</summary>
+sealed class MockServer : IAsyncDisposable
+{
+    private readonly HttpListener listener = new();
+    private readonly Task loop;
+    public Func<string, object[]> Reply = _ => [];
+    public bool Refuse;
+    public readonly ConcurrentQueue<string> Received = new();
+    public string Authorization = "", Query = "";
+    public Uri Url { get; }
+
+    public MockServer()
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        listener.Prefixes.Add($"http://localhost:{port}/");
+        listener.Start();
+        Url = new($"ws://localhost:{port}/v1/tools/tts");
+        loop = Task.Run(AcceptAsync);
+    }
+
+    private async Task AcceptAsync()
+    {
+        while (true)
+        {
+            HttpListenerContext context;
+            try { context = await listener.GetContextAsync(); } catch (Exception) { return; }
+            if (Refuse) { context.Response.StatusCode = 401; context.Response.Close(); continue; }
+            Authorization = context.Request.Headers["Authorization"] ?? "";
+            Query = context.Request.Url!.Query;
+            var socket = (await context.AcceptWebSocketAsync(null)).WebSocket;
+            try
+            {
+                var buffer = new byte[64 * 1024];
+                while (true)
+                {
+                    var part = await socket.ReceiveAsync(buffer, default);
+                    if (part.MessageType == WebSocketMessageType.Close) break;
+                    var text = Encoding.UTF8.GetString(buffer, 0, part.Count);
+                    Received.Enqueue(text);
+                    foreach (var answer in Reply(text))
+                    {
+                        if (answer is byte[] pcm) await socket.SendAsync(pcm, WebSocketMessageType.Binary, true, default);
+                        else await socket.SendAsync(Encoding.UTF8.GetBytes((string)answer), WebSocketMessageType.Text, true, default);
+                    }
+                }
+            }
+            catch (WebSocketException) { }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        listener.Close();
+        await loop;
+    }
+}
+
+/// <summary>Runs async work on one thread, as the window's dispatcher does.</summary>
+static class OneThread
+{
+    private sealed class Context : SynchronizationContext
+    {
+        public readonly BlockingCollection<(SendOrPostCallback, object?)> Work = [];
+        public override void Post(SendOrPostCallback callback, object? state) => Work.Add((callback, state));
+    }
+
+    public static void Run(Func<Task> body)
+    {
+        var (context, previous) = (new Context(), SynchronizationContext.Current);
+        SynchronizationContext.SetSynchronizationContext(context);
+        try
+        {
+            var task = body();
+            task.ContinueWith(_ => context.Work.CompleteAdding(), TaskScheduler.Default);
+            foreach (var (callback, state) in context.Work.GetConsumingEnumerable()) callback(state);
+            task.GetAwaiter().GetResult();
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+    }
+}

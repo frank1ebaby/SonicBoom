@@ -1,0 +1,88 @@
+# Builds the Windows app and tests it installed, on real Windows machines. Publishes nothing: the
+# installer passes between jobs through the cache, and only test logs and screenshots are kept.
+name: Windows
+
+on:
+  push:
+    paths: ["windows/**", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis
+      - run: windows/scripts/build.sh --tests
+      - uses: actions/cache/save@v6
+        with:
+          path: |
+            windows/dist
+            windows/build/ui-tests
+          key: windows-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows Server 2025 on Intel, and Windows 11 itself (on ARM, running the same Intel build).
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            windows/dist
+            windows/build/ui-tests
+          key: windows-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - name: Install, silently
+        shell: pwsh
+        run: |
+          $before = [Environment]::GetEnvironmentVariable('Path', 'User')
+          "PATH_BEFORE=$before" >> $env:GITHUB_ENV
+          $setup = (Get-ChildItem windows/dist/*.exe).FullName
+          foreach ($time in 1, 2) {  # twice: the second replaces the first, as an update does
+            $p = Start-Process $setup /S -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "setup exit code $($p.ExitCode)" }
+          }
+          $bin = "$env:LOCALAPPDATA\Programs\Sonic Boom\bin"
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (($path -split ';' | Where-Object { $_ -eq $bin }).Count -ne 1) { throw "PATH: $path" }
+          if (!(Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Sonic Boom.lnk")) { throw 'no Start menu entry' }
+      - name: Use it
+        shell: pwsh
+        run: |
+          & windows/build/ui-tests/AppTests.exe "$env:LOCALAPPDATA\Programs\Sonic Boom" ui-output
+          exit $LASTEXITCODE
+      - name: Uninstall
+        if: always()
+        shell: pwsh
+        run: |
+          $folder = "$env:LOCALAPPDATA\Programs\Sonic Boom"
+          Start-Process "$folder\Uninstall.exe" "/S _?=$folder" -Wait
+          if (Test-Path "$folder\app") { throw 'the app is still there' }
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (([string]$path).Trim(';') -ne ([string]$env:PATH_BEFORE).Trim(';')) { throw "PATH changed: '$env:PATH_BEFORE' -> '$path'" }
+          if (Test-Path HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SonicBoom) { throw 'still listed in Settings' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ui-${{ matrix.os }}
+          path: ui-output
+          retention-days: 7
