@@ -71,6 +71,8 @@ jobs:
             if ($page) { $page | Stop-Process -Force; "closed the first-run page"; $quiet = 0 } else { $quiet++ }
             Start-Sleep 1
           }
+          # This machine also offers to update WSL ("press any key"). Not ours to answer: close it.
+          Get-Process wsl -ErrorAction SilentlyContinue | ForEach-Object { "closed a WSL prompt"; $_ | Stop-Process -Force }
           if (!(Get-Process explorer -ErrorAction SilentlyContinue)) { 'starting the desktop'; Start-Process explorer; Start-Sleep 5 }
           $theme = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
           New-Item $theme -Force | Out-Null

@@ -3,10 +3,17 @@ using System.Runtime.InteropServices;
 /// <summary>Real key presses and clicks, as computer-use tools send them.</summary>
 static class Input
 {
+    /// <summary>
+    /// Called before each key: must put Sonic Boom in front, or throw. Keys must never reach another
+    /// window, where they could answer a question (a Windows prompt that installs on "any key").
+    /// </summary>
+    public static Action Guard = () => { };
+
     public static void Type(string text)
     {
         foreach (var c in text)
         {
+            Guard();
             Send(Key(0, c, 4), Key(0, c, 4 | 2)); // KEYEVENTF_UNICODE, then its release
             Thread.Sleep(8);
         }
@@ -15,6 +22,7 @@ static class Input
 
     public static void Press(int key, bool shift = false, bool control = false, bool alt = false, bool windows = false)
     {
+        if (!windows) Guard(); // shortcuts with the Windows key go to Windows itself
         var held = new List<int>();
         if (shift) held.Add(0x10);
         if (control) held.Add(0x11);

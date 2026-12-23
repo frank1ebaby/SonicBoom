@@ -116,7 +116,8 @@ void Focus()
 /// </summary>
 void ClearDesktop()
 {
-    var calm = 0;
+    var (calm, guard) = (0, Input.Guard);
+    Input.Guard = () => { }; // Esc is for the other window
     for (var i = 0; i < 60 && calm < 6; i++, Thread.Sleep(500))
     {
         if (Input.FrontProcess() == running!.Id) { calm++; continue; }
@@ -128,6 +129,16 @@ void ClearDesktop()
         ((WindowPattern)window.GetCurrentPattern(WindowPattern.Pattern)).SetWindowVisualState(WindowVisualState.Normal);
         window.SetFocus();
     }
+    Input.Guard = guard;
+    if (Input.FrontProcess() != running!.Id) throw new InvalidOperationException("can't get to the front: " + Input.State());
+}
+/// <summary>How different the lightest and darkest spots of an area on screen are, 0 to 255.</summary>
+int Contrast(System.Windows.Rect area)
+{
+    using var picture = new Bitmap((int)area.Width, (int)area.Height);
+    using (var graphics = Graphics.FromImage(picture)) graphics.CopyFromScreen((int)area.X, (int)area.Y, 0, 0, picture.Size);
+    var light = from x in Enumerable.Range(0, picture.Width) from y in Enumerable.Range(0, picture.Height) select (int)(picture.GetPixel(x, y).GetBrightness() * 255);
+    return light.Max() - light.Min();
 }
 void Shot(string name)
 {
@@ -163,7 +174,16 @@ try
     Start();
     Note($"window ready after {clock.Elapsed.TotalSeconds:0.0} s on {RuntimeInformation.OSDescription} {RuntimeInformation.OSArchitecture}");
     Note("voices: " + File.ReadLines(Path.Combine(home, "logs", "app.log")).Last(l => l.Contains("voices:")).Split("voices:")[1]);
-    if (onGitHub) ClearDesktop();
+    if (onGitHub)
+    {
+        ClearDesktop();
+        Input.Guard = () =>
+        {
+            if (Input.FrontProcess() == running!.Id) return;
+            ClearDesktop();
+            Focus();
+        };
+    }
     Shot("1-full");
     Note("in front: " + Input.State());
     Check(Need("TextToSpeak").Current.Name == "Text to speak", "the text box has its name");
@@ -223,6 +243,9 @@ try
     Until(() => Recent().FirstOrDefault()?.StartsWith("全部是中文。, speaking") == false, 20);
     Note("Chinese text: " + Recent().FirstOrDefault());
     Shot("3-recent");
+    var newest = Find("Recent")!.FindFirst(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)).Current.BoundingRectangle;
+    var contrast = Contrast(new(newest.X + 9, newest.Y + 6, 70, 20)); // the start of the message
+    Check(contrast > 150, "messages in Recent are easy to read", $"contrast {contrast}");
 
     Console.WriteLine("• Menus and check boxes");
     AutomationElement? Option(string menu, string name)
