@@ -27,7 +27,7 @@ void Same(string input, string expected, string name)
 }
 
 Console.OutputEncoding = Encoding.UTF8;
-var temp = Directory.CreateTempSubdirectory("boom-").FullName;
+var temp = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "boom-" + Path.GetRandomFileName())).FullName;
 
 Section("Text cleaner");
 Same("## Title\n\n**Bold** and _it_ `code`", "Title Bold and it code", "markdown removed");
@@ -64,8 +64,42 @@ Same("a ---- b ==== c #### d @@@@ e", "a b c d e", "symbol runs");
 Same("Fancy “quotes” — and … kept, 30°C 50% $5.99", "Fancy “quotes” — and … kept, 30°C 50% $5.99", "ordinary punctuation kept");
 Check(TextCleaner.CharacterCount("a👨‍👩‍👧é你") == 4, "characters counted as people see them");
 
+Section("Characters");
+int Count(string text) => Characters.Count(text);
+Check(Count("👍🏽") == 1 && Count("🇨🇳🇫🇷") == 2 && Count("1️⃣❤️") == 2 && Count("e\u0301x") == 2 && Count("\r\n") == 1, "skin tones, flags, keycaps, accents");
+Check(Count("한국어") == 3 && Count("\u1112\u1161\u11AB") == 1 && Count("你好，世界") == 5 && Count("") == 0, "Korean and Chinese");
+Check(string.Concat(Characters.Split("a\uD83Db👨‍👩‍👧")) == "a\uD83Db👨‍👩‍👧", "nothing is lost, even half an emoji");
+#if !NETFRAMEWORK
+{
+    // Against modern .NET's own rules: random mixes of everything that joins or doesn't.
+    string[] parts = ["a", "é", "e\u0301", " ", "\r", "\n", "\t", "👨", "\u200D", "👩", "👧", "🏽", "\uFE0F", "❤", "©", "™", "1", "#", "\u20E3", "🇨", "🇳",
+        "你", "。", "한", "하", "\u1112", "\u1161", "\u11AB", "🚀", "✅", "⭐", "☎", "•", "■", "\u200B", "\uFEFF", "ก", "ำ", "\U000E0067", "\U000E007F", "🏴", "אָ", "عَ", "—"];
+    var random = new Random(7);
+    var different = Enumerable.Range(0, 40_000).Select(_ => string.Concat(Enumerable.Range(0, random.Next(1, 9)).Select(_ => parts[random.Next(parts.Length)])))
+        .Where(text => Characters.Count(text) != new System.Globalization.StringInfo(text).LengthInTextElements).ToList();
+    var example = different.OrderBy(d => d.Length).FirstOrDefault() ?? "";
+    Check(different.Count == 0, $"the same as modern .NET ({different.Count} differ, such as {string.Join(" ", example.EnumerateRunes().Select(r => r.Value.ToString("X4")))})");
+}
+#endif
+
+Section("JSON");
+{
+    var tricky = "q\" b\\ n\n t\t \u0001 / 你好 👨‍👩‍👧 \u2028 <&>'";
+    var written = Json.Write(new Dictionary<string, object?> { ["a"] = tricky, ["b"] = true, ["none"] = null, ["c"] = new Dictionary<string, string> { ["d"] = "e" } });
+    Check(!written.Contains("\n") && !written.Contains("none") && Json.ParseObject(written) is { } back && (string?)back["a"] == tricky && back["b"] is true
+          && back["c"] is Dictionary<string, object?> inner && (string?)inner["d"] == "e", $"written and read back ({written})");
+    Check(Json.ParseObject(""" { "x" : [1, -2.5e1, null, {}, []], "s": "\u4f60\/\ud83d\ude80", "t":false } """) is { } read && (string?)read["s"] == "你/🚀"
+          && read["x"] is List<object?> { Count: 5 } list && list[1] is -25.0 && read["t"] is false, "every kind of value, and escapes");
+    foreach (var bad in new[] { "", "{", "{\"a\":1,}", "{\"a\" 1}", "{\"a\":tru}", "{} x", "\"open", "{\"a\":\"\\x\"}", "{\"a\":\"line\nbreak\"}", "{a:1}", "[1 2]", new string('[', 100), "nope" })
+        Check(Json.ParseObject(bad) is null, $"refused: {bad}");
+#if !NETFRAMEWORK
+    Check(System.Text.Json.JsonDocument.Parse(written).RootElement.GetProperty("a").GetString() == tricky, "modern .NET reads what we write");
+    Check((string?)Json.ParseObject(System.Text.Json.JsonSerializer.Serialize(new { a = tricky }))!["a"] == tricky, "we read what modern .NET writes");
+#endif
+}
+
 Section("DeepSeek engine against a mock server");
-await using (var server = new MockServer())
+using (var server = new MockServer())
 {
     server.Reply = text => text.Contains("finish_text")
         ? [new byte[] { 1, 2, 3, 4 }, new byte[] { 5, 6 }, """{"event":"finish","code":"success"}"""] : [];
@@ -152,10 +186,10 @@ OneThread.Run(async () =>
 
     (c, statuses, _) = Make(new(FakeEngine.Hang));
     c.AudioTimeout = TimeSpan.FromSeconds(0.3);
-    var began = Environment.TickCount64;
+    var began = Clock.Now;
     c.Speak("silent cloud", EngineKind.DeepSeek, "", out _);
     await c.Current;
-    Check(says.Last() == "|silent cloud" && statuses.Last() == fellBack && Environment.TickCount64 - began < 1500, "first-audio timeout → built-in voice");
+    Check(says.Last() == "|silent cloud" && statuses.Last() == fellBack && Clock.Now - began < 1500, "first-audio timeout → built-in voice");
 
     (c, statuses, sink) = Make(new(FakeEngine.AudioThenHang));
     c.AudioTimeout = TimeSpan.FromSeconds(0.3);
@@ -239,6 +273,10 @@ Section("Settings");
     Check(again.Settings is { Engine: "deepseek", Compact: true, CompactFrame: "1 2 3 4" } && again.Voice(EngineKind.DeepSeek) == "tide", "kept");
     again.SetVoice(EngineKind.DeepSeek, "stella");
     Check(!File.ReadAllText(path).Contains("stella"), "a default voice isn't stored");
+    // Exactly what the first test build wrote:
+    File.WriteAllText(path, "{\r\n  \"engine\": \"deepseek\",\r\n  \"voices\": {\r\n    \"deepseek\": \"tide\"\r\n  },\r\n  \"muted\": true,\r\n  \"compact\": false,\r\n  \"windowFrame\": \"10 20 600 580\"\r\n}");
+    var earlier = new SettingsStore(path);
+    Check(!earlier.RecoveredFromBadFile && earlier.Settings is { Engine: "deepseek", Muted: true, WindowFrame: "10 20 600 580" } && earlier.Voice(EngineKind.DeepSeek) == "tide", "settings from the first test build still work");
     File.WriteAllText(path, "{ nope");
     var bad = new SettingsStore(path);
     Check(bad.RecoveredFromBadFile && bad.Settings.Engine == "say" && File.Exists(path + ".bad"), "a broken file is set aside");
@@ -248,7 +286,7 @@ Section("boom ↔ app socket");
 {
     var home = new SonicBoomHome(Path.Combine(temp, "sock"));
     var seen = new ConcurrentQueue<BoomRequest>();
-    var hold = new TaskCompletionSource();
+    var hold = new TaskCompletionSource<bool>();
     using var server = new BoomServer(home.SocketPath, async request =>
     {
         seen.Enqueue(request);
@@ -277,12 +315,18 @@ Section("boom ↔ app socket");
     while (seen.Count < count + 2) await Task.Delay(10);
     var busy = await Boom(["one more"]);
     Check(busy.Code == 1 && busy.Err.Contains("busy"), "too many at once: told to try again");
-    hold.SetResult();
+    hold.SetResult(true);
     Check((await Task.WhenAll(held)).All(r => r.Code == 0), "held requests still answered");
     using (var raw = BoomSocket.Connect(home.SocketPath)!)
     {
-        raw.Send("nonsense\n"u8);
-        Check(Encoding.UTF8.GetString((await BoomSocket.ReadLineAsync(raw, default))!).Contains("bad request"), "bad request refused");
+        raw.Send(Encoding.UTF8.GetBytes("nonsense\n"));
+        Check(Encoding.UTF8.GetString(BoomSocket.ReadLine(raw, TimeSpan.FromSeconds(10))!).Contains("bad request"), "bad request refused");
+    }
+    using (var silent = BoomSocket.Connect(home.SocketPath)!)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try { BoomSocket.ReadLine(silent, TimeSpan.FromSeconds(0.3)); Check(false, "waiting ends"); }
+        catch (System.Net.Sockets.SocketException) { Check(clock.Elapsed.TotalSeconds is > 0.2 and < 3, $"waiting for an answer ends on time ({clock.Elapsed.TotalSeconds:0.0} s)"); }
     }
     var second = new BoomServer(home.SocketPath, _ => throw new InvalidOperationException());
     try { second.Start(); Check(false, "a second app can't take over"); } catch (InvalidOperationException) { Check(true, ""); }
@@ -306,8 +350,10 @@ Section("Command options");
     Check(P(["--tts", "say"], new() { ["BOOM_TTS"] = "deepseek" }) is { Engine: "say" }, "flag beats env");
     Check(P(["--", "--mute"])!.Words.SequenceEqual(["--mute"]), "-- ends options");
     foreach (var bad in new string[][] { ["--tts", "bogus"], ["--tts"], ["--mute", "text"], ["--mute", "--stop"], ["--wat"] })
-        Check(P(bad) is null, $"refused: {string.Join(' ', bad)}");
+        Check(P(bad) is null, $"refused: {string.Join(" ", bad)}");
+#if !NETFRAMEWORK
     Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+#endif
     Check(BoomCli.DecodeInput(Encoding.UTF8.GetBytes("你好"), 437) == "你好", "piped UTF-8");
     Check(BoomCli.DecodeInput([0xEF, 0xBB, 0xBF, (byte)'h', (byte)'i'], 437) == "hi", "byte-order mark dropped");
     Check(BoomCli.DecodeInput(Encoding.GetEncoding(936).GetBytes("你好"), 936) == "你好", "Command Prompt's own code page");

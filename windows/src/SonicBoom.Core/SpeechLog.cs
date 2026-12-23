@@ -7,7 +7,7 @@ namespace SonicBoom;
 
 public sealed class SpeechLog(string path, long maxBytes = 1_000_000)
 {
-    private readonly Lock gate = new();
+    private readonly object gate = new();
     public string Path => path;
 
     public void Write((string Name, string Value)[] fields)
@@ -19,7 +19,7 @@ public sealed class SpeechLog(string path, long maxBytes = 1_000_000)
             try
             {
                 SonicBoomHome.EnsurePrivateFolder(System.IO.Path.GetDirectoryName(path)!);
-                if (File.Exists(path) && new FileInfo(path).Length >= maxBytes) File.Move(path, path + ".1", overwrite: true);
+                if (File.Exists(path) && new FileInfo(path).Length >= maxBytes) Files.MoveOver(path, path + ".1");
                 File.AppendAllText(path, line);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { } // never stops speech

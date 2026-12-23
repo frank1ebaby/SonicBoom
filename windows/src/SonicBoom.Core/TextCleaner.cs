@@ -21,7 +21,7 @@ public static class TextCleaner
     }
 
     /// <summary>Length as people count it (an emoji or an accented letter is one), as on the Mac.</summary>
-    public static int CharacterCount(string text) => new StringInfo(text).LengthInTextElements;
+    public static int CharacterCount(string text) => Characters.Count(text);
 
     // Rules
 
@@ -95,9 +95,9 @@ public static class TextCleaner
         var name = match.Groups[1].Value;
         if (name[0] != '#') return NamedEntities.GetValueOrDefault(name.ToLowerInvariant()) ?? match.Value;
         var hex = name[1] is 'x' or 'X';
-        var parsed = uint.TryParse(name.AsSpan(hex ? 2 : 1), hex ? NumberStyles.AllowHexSpecifier : NumberStyles.None,
+        var parsed = int.TryParse(name.Substring(hex ? 2 : 1), hex ? NumberStyles.AllowHexSpecifier : NumberStyles.None,
                                    CultureInfo.InvariantCulture, out var value);
-        return parsed && Rune.TryCreate(value, out var rune) ? rune.ToString() : match.Value;
+        return parsed && Characters.IsValid(value) ? char.ConvertFromUtf32(value) : match.Value;
     });
 
     // Emoji and symbols
@@ -106,31 +106,18 @@ public static class TextCleaner
     private static bool IsEmojiPart(int v) =>
         v is 0x200D or 0xFE0E or 0xFE0F or 0x20E3 or (>= 0x1F3FB and <= 0x1F3FF) or (>= 0xE0020 and <= 0xE007F);
 
-    /// <summary>Unicode's Emoji_Presentation characters outside the ranges <see cref="IsEmoji"/> covers whole.</summary>
-    private static bool IsColorfulByDefault(int v) =>
-        v is 0x231A or 0x231B or (>= 0x23E9 and <= 0x23EC) or 0x23F0 or 0x23F3 or 0x25FD or 0x25FE
-            or 0x2B1B or 0x2B1C or 0x2B50 or 0x2B55;
-
-    /// <summary>Other Unicode Emoji characters, which are emoji only when styled as one (1️⃣, ©️, ▶️).</summary>
-    private static bool CanBeEmoji(int v) =>
-        v is '#' or '*' or (>= '0' and <= '9') or 0xA9 or 0xAE or 0x203C or 0x2049 or 0x2122 or 0x2139
-            or (>= 0x2194 and <= 0x2199) or 0x21A9 or 0x21AA or 0x2328 or 0x23CF or (>= 0x23E9 and <= 0x23F3)
-            or (>= 0x23F8 and <= 0x23FA) or 0x24C2 or 0x25AA or 0x25AB or 0x25B6 or 0x25C0
-            or (>= 0x25FB and <= 0x25FE) or 0x2934 or 0x2935 or (>= 0x2B05 and <= 0x2B07)
-            or 0x3030 or 0x303D or 0x3297 or 0x3299 || IsColorfulByDefault(v);
-
     /// <summary>One whole emoji, judged per user-visible character, so a family or a flag goes in one piece.</summary>
     private static bool IsEmoji(string element)
     {
-        Rune? first = null;
-        var single = true;
-        foreach (var rune in element.EnumerateRunes())
+        int? first = null;
+        foreach (var code in Characters.Codes(element))
         {
-            if (first is null) first = rune; else single = false;
-            if (IsColorfulByDefault(rune.Value)) return true;
+            if (Characters.IsColorfulByDefault(code)) return true;
             // Symbols and pictographs, dingbats.
-            if (rune.Value is (>= 0x1F000 and <= 0x1FAFF) or (>= 0x2600 and <= 0x27BF)) return true;
-            if (!single && IsEmojiPart(rune.Value) && CanBeEmoji(first.Value.Value)) return true;
+            if (code is (>= 0x1F000 and <= 0x1FAFF) or (>= 0x2600 and <= 0x27BF)) return true;
+            if (first is { } styled && IsEmojiPart(code)
+                && (Characters.CanBeEmoji(styled) || styled is '#' or '*' or (>= '0' and <= '9'))) return true; // ©️ 1️⃣
+            first ??= code;
         }
         return false;
     }
@@ -145,15 +132,13 @@ public static class TextCleaner
     private static string DropEmojiAndSymbols(string text)
     {
         var result = new StringBuilder(text.Length);
-        var elements = StringInfo.GetTextElementEnumerator(text);
-        while (elements.MoveNext())
+        foreach (var element in Characters.Split(text))
         {
-            var element = elements.GetTextElement();
             if (IsEmoji(element)) { result.Append(' '); continue; }
-            foreach (var rune in element.EnumerateRunes())
+            foreach (var code in Characters.Codes(element))
             {
-                if (IsSilentSymbol(rune.Value)) result.Append(' ');
-                else if (!IsInvisible(rune.Value)) result.Append(rune.ToString());
+                if (IsSilentSymbol(code)) result.Append(' ');
+                else if (!IsInvisible(code)) result.Append(Characters.IsValid(code) ? char.ConvertFromUtf32(code) : "\uFFFD");
             }
         }
         return result.ToString();

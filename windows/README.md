@@ -1,7 +1,8 @@
 # Sonic Boom for Windows
 
 A Windows 11 port of the Mac app in [`app/`](../app): same layout, wording and behaviour, with Windows'
-own controls. C# and WPF, no third-party packages. **Status: 0.1.0-test1, a test build of the risky
+own controls. C# and WPF on the .NET Framework that is part of Windows 11, so the download
+holds only our own code. No third-party packages. **Status: 0.1.0-test2, a test build of the risky
 parts. Not released.**
 
 | Folder | What's in it |
@@ -14,11 +15,14 @@ parts. Not released.**
 
 ## Build and test
 
-Works on Linux, macOS and Windows, with the .NET 10 SDK, NSIS and Python 3:
+Works on Linux, macOS and Windows, with the .NET 10 SDK (only to build and test) and NSIS:
 
 ```bash
 windows/scripts/build.sh    # core tests, then windows/dist/Sonic-Boom-Setup-<version>.exe
 ```
+
+The app and `boom` compile `SonicBoom.Core` in, so each is a single file. `Compat.cs` there fills what the
+.NET Framework lacks; `Theme.xaml` draws Windows 11's controls, which it doesn't have either.
 
 Every push that changes `windows/` is built, installed and used on GitHub's Windows machines
 (`.github/workflows/windows.yml`). It publishes nothing.

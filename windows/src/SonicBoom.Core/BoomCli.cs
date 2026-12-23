@@ -130,7 +130,7 @@ public static class BoomCli
         }
 
         if (options.Command != "speak") return await Send(new(options.Command));
-        if (options.Words.Count > 0) return await Speak(string.Join(' ', options.Words));
+        if (options.Words.Count > 0) return await Speak(string.Join(" ", options.Words));
         if (inputRedirected) return await Speak(readAll());
         // Interactive: every line is its own message.
         var last = Ok;
@@ -171,11 +171,13 @@ public static class BoomCli
     public static string DecodeInput(byte[] data, int consoleCodePage)
     {
         if (data is [0xFF, 0xFE, ..]) return Encoding.Unicode.GetString(data, 2, data.Length - 2);
-        if (data is [0xEF, 0xBB, 0xBF, ..]) data = data[3..];
+        if (data is [0xEF, 0xBB, 0xBF, ..]) data = data.Skip(3).ToArray();
         try { return new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(data); }
         catch (DecoderFallbackException)
         {
+#if !NETFRAMEWORK
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+#endif
             try { return Encoding.GetEncoding(consoleCodePage).GetString(data); }
             catch (Exception error) when (error is ArgumentException or NotSupportedException) { return Encoding.UTF8.GetString(data); }
         }

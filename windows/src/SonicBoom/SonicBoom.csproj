@@ -1,9 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- The Sonic Boom window: WPF, with Windows 11's own look (ThemeMode). No third-party packages. -->
+  <!-- The Sonic Boom window: WPF on the .NET Framework that is part of Windows 11, so there is
+       nothing to bundle or install. No third-party packages. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <!-- The Windows SDK part gives access to the built-in voices (Windows.Media.SpeechSynthesis). -->
-    <TargetFramework>net10.0-windows10.0.22000.0</TargetFramework>
+    <TargetFramework>net48</TargetFramework>
     <UseWPF>true</UseWPF>
     <RootNamespace>SonicBoom</RootNamespace>
     <AssemblyTitle>Sonic Boom</AssemblyTitle>
@@ -11,10 +11,13 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <StartupObject>SonicBoom.Program</StartupObject>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+    <Prefer32Bit>false</Prefer32Bit>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../SonicBoom.Core/SonicBoom.Core.csproj" />
+    <!-- Describes Windows' own voices and colors to the compiler. Nothing of it is shipped. -->
+    <PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="10.0.22621.2428" PrivateAssets="all" />
+    <Compile Include="../SonicBoom.Core/*.cs" LinkBase="Core" />
+    <Using Include="System.IO" />
     <Resource Include="SonicBoom.ico" />
   </ItemGroup>
 </Project>

@@ -20,6 +20,7 @@ public partial class MainWindow : Window
         this.model = model;
         DataContext = model;
         InitializeComponent();
+        Theme.Dress(this);
         // Checks for a desktop switch; it runs only while pinned.
         follow = new DispatcherTimer(TimeSpan.FromMilliseconds(300), DispatcherPriority.Background,
             (_, _) => VirtualDesktops.Follow(new WindowInteropHelper(this).Handle), Dispatcher) { IsEnabled = false };
@@ -146,7 +147,7 @@ public partial class MainWindow : Window
     /// <summary>A saved "x y width height", unless it's nonsense or on a screen that's gone.</summary>
     private static Rect? Frame(string? text)
     {
-        var numbers = (text ?? "").Split(' ').Select(n => double.TryParse(n, CultureInfo.InvariantCulture, out var v) && double.IsFinite(v) ? v : -1e9).ToArray();
+        var numbers = (text ?? "").Split(' ').Select(n => double.TryParse(n, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && Math.Abs(v) < 1e6 ? v : -1e9).ToArray();
         if (numbers.Length != 4 || numbers[2] <= 0 || numbers[3] <= 0) return null;
         var frame = new Rect(numbers[0], numbers[1], numbers[2], numbers[3]);
         var screens = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
@@ -166,7 +167,7 @@ public partial class MainWindow : Window
     {
         saveFrame.Stop();
         if (!IsLoaded || WindowState != WindowState.Normal) return;
-        var frame = string.Create(CultureInfo.InvariantCulture, $"{Left:0.#} {Top:0.#} {ActualWidth:0.#} {ActualHeight:0.#}");
+        var frame = FormattableString.Invariant($"{Left:0.#} {Top:0.#} {ActualWidth:0.#} {ActualHeight:0.#}");
         var now = model.Store.Settings;
         model.Store.Update(model.Compact ? now with { CompactFrame = frame } : now with { WindowFrame = frame });
     }

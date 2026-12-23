@@ -4,11 +4,10 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.Json;
 
 namespace SonicBoom;
 
-public sealed unsafe partial class CredentialStore(SonicBoomHome home)
+public sealed unsafe class CredentialStore(SonicBoomHome home)
 {
     private const uint Generic = 1, LocalMachine = 2;
     private const int NotFound = 1168;
@@ -19,15 +18,14 @@ public sealed unsafe partial class CredentialStore(SonicBoomHome home)
     {
         if (!CredRead(target, Generic, 0, out var item))
         {
-            var error = Marshal.GetLastPInvokeError();
+            var error = Marshal.GetLastWin32Error();
             return error == NotFound ? [] : throw new Win32Exception(error);
         }
         try
         {
-            var json = Encoding.UTF8.GetString(item->Blob, (int)item->BlobSize);
-            return JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? [];
+            var all = Json.ParseObject(Encoding.UTF8.GetString(item->Blob, (int)item->BlobSize)) ?? [];
+            return all.Where(k => k.Value is string).ToDictionary(k => k.Key, k => (string)k.Value!);
         }
-        catch (JsonException) { return []; }
         finally { CredFree(item); }
     }
 
@@ -36,18 +34,19 @@ public sealed unsafe partial class CredentialStore(SonicBoomHome home)
     {
         if (values.Count == 0)
         {
-            if (!CredDelete(target, Generic, 0) && Marshal.GetLastPInvokeError() is var error and not NotFound) throw new Win32Exception(error);
+            if (!CredDelete(target, Generic, 0) && Marshal.GetLastWin32Error() is var error and not NotFound) throw new Win32Exception(error);
             return;
         }
+        var data = Encoding.UTF8.GetBytes(Json.Write(values.Select(v => new KeyValuePair<string, object?>(v.Key, v.Value))));
         fixed (char* name = target, user = "api-keys", comment = "Sonic Boom API keys")
-        fixed (byte* blob = JsonSerializer.SerializeToUtf8Bytes(values))
+        fixed (byte* blob = data)
         {
             var item = new Credential
             {
                 Type = Generic, TargetName = name, UserName = user, Comment = comment, Persist = LocalMachine,
-                Blob = blob, BlobSize = (uint)JsonSerializer.SerializeToUtf8Bytes(values).Length,
+                Blob = blob, BlobSize = (uint)data.Length,
             };
-            if (!CredWrite(&item, 0)) throw new Win32Exception(Marshal.GetLastPInvokeError());
+            if (!CredWrite(&item, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
         }
     }
 
@@ -64,11 +63,11 @@ public sealed unsafe partial class CredentialStore(SonicBoomHome home)
         public char* TargetAlias, UserName;
     }
 
-    [LibraryImport("advapi32.dll", EntryPoint = "CredReadW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-    [return: MarshalAs(UnmanagedType.Bool)] private static partial bool CredRead(string target, uint type, uint flags, out Credential* item);
-    [LibraryImport("advapi32.dll", EntryPoint = "CredWriteW", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)] private static partial bool CredWrite(Credential* item, uint flags);
-    [LibraryImport("advapi32.dll", EntryPoint = "CredDeleteW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-    [return: MarshalAs(UnmanagedType.Bool)] private static partial bool CredDelete(string target, uint type, uint flags);
-    [LibraryImport("advapi32.dll")] private static partial void CredFree(void* item);
+    [DllImport("advapi32.dll", EntryPoint = "CredReadW", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CredRead(string target, uint type, uint flags, out Credential* item);
+    [DllImport("advapi32.dll", EntryPoint = "CredWriteW", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CredWrite(Credential* item, uint flags);
+    [DllImport("advapi32.dll", EntryPoint = "CredDeleteW", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CredDelete(string target, uint type, uint flags);
+    [DllImport("advapi32.dll")] private static extern void CredFree(void* item);
 }

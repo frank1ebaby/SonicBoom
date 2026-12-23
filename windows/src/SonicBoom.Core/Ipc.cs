@@ -2,42 +2,73 @@
 // socket at ~/.sonic-boom/boom.sock, one JSON reply line back. Windows supports these sockets, and
 // the folder's permissions keep other accounts out. The messages are the same as on the Mac.
 
+using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace SonicBoom;
 
-public sealed record BoomRequest(
-    [property: JsonPropertyName("cmd")] string Cmd,
-    [property: JsonPropertyName("text")] string? Text = null,
-    [property: JsonPropertyName("engine")] string? Engine = null,
-    [property: JsonPropertyName("voice")] string? Voice = null);
-
-public sealed record BoomReply([property: JsonPropertyName("ok")] bool Ok)
+public sealed record BoomRequest(string Cmd, string? Text = null, string? Engine = null, string? Voice = null)
 {
-    [JsonPropertyName("result")] public string? Result { get; init; }
-    [JsonPropertyName("muted")] public bool? Muted { get; init; }
-    [JsonPropertyName("engine")] public string? Engine { get; init; }
-    [JsonPropertyName("voice")] public string? Voice { get; init; }
-    [JsonPropertyName("error")] public string? Error { get; init; }
+    public string ToJson() => Json.Write(new Dictionary<string, object?>
+        { ["cmd"] = Cmd, ["text"] = Text, ["engine"] = Engine, ["voice"] = Voice });
+
+    /// <summary>Null if it isn't a request.</summary>
+    public static BoomRequest? FromJson(string text) =>
+        Json.ParseObject(text) is { } all && all.GetValueOrDefault("cmd") is string cmd
+            ? new(cmd, all.GetValueOrDefault("text") as string, all.GetValueOrDefault("engine") as string, all.GetValueOrDefault("voice") as string)
+            : null;
+}
+
+public sealed record BoomReply(bool Ok)
+{
+    public string? Result { get; init; }
+    public bool? Muted { get; init; }
+    public string? Engine { get; init; }
+    public string? Voice { get; init; }
+    public string? Error { get; init; }
     /// <summary>Where each cloud engine's key comes from ("saved", "shell", "none"); never the key.</summary>
-    [JsonPropertyName("keys")] public Dictionary<string, string>? Keys { get; init; }
-    [JsonPropertyName("compact")] public bool? Compact { get; init; }
+    public Dictionary<string, string>? Keys { get; init; }
+    public bool? Compact { get; init; }
+
+    public string ToJson() => Json.Write(new Dictionary<string, object?>
+    {
+        ["ok"] = Ok, ["result"] = Result, ["muted"] = Muted, ["engine"] = Engine, ["voice"] = Voice,
+        ["error"] = Error, ["keys"] = Keys, ["compact"] = Compact,
+    });
+
+    /// <summary>Null if it isn't a reply.</summary>
+    public static BoomReply? FromJson(string text) =>
+        Json.ParseObject(text) is { } all && all.GetValueOrDefault("ok") is bool ok
+            ? new(ok)
+            {
+                Result = all.GetValueOrDefault("result") as string, Muted = all.GetValueOrDefault("muted") as bool?,
+                Engine = all.GetValueOrDefault("engine") as string, Voice = all.GetValueOrDefault("voice") as string,
+                Error = all.GetValueOrDefault("error") as string, Compact = all.GetValueOrDefault("compact") as bool?,
+                Keys = (all.GetValueOrDefault("keys") as Dictionary<string, object?>)?.ToDictionary(k => k.Key, k => k.Value as string ?? "none"),
+            }
+            : null;
 }
 
 public static class BoomSocket
 {
     public const int MaxRequestBytes = 1 << 20;
-    private static readonly JsonSerializerOptions Options = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+
+    public static Socket New() => new(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+
+    public static EndPoint Address(string path) =>
+#if NETFRAMEWORK
+        new UnixAddress(path);
+#else
+        new UnixDomainSocketEndPoint(path);
+#endif
 
     public static Socket? Connect(string path)
     {
-        var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        var socket = New();
         try
         {
-            socket.Connect(new UnixDomainSocketEndPoint(path));
+            socket.Connect(Address(path));
             return socket;
         }
         catch (Exception error) when (error is SocketException or ArgumentException)
@@ -47,33 +78,57 @@ public static class BoomSocket
         }
     }
 
-    /// <summary>Reads up to the first newline or the end; null if it's too long.</summary>
-    public static async Task<byte[]?> ReadLineAsync(Socket socket, CancellationToken cancel)
+    /// <summary>
+    /// Reads up to the first newline or the end; null if it's too long. Waits on the calling thread, at
+    /// most `limit` in all: then the socket is closed, which ends it with a SocketException.
+    /// </summary>
+    public static byte[]? ReadLine(Socket socket, TimeSpan limit) => Within(socket, limit, () =>
     {
         var buffer = new byte[64 * 1024];
         using var line = new MemoryStream();
         while (true)
         {
-            var count = await socket.ReceiveAsync(buffer, cancel);
+            var count = socket.Receive(buffer);
             if (count == 0) return line.ToArray();
             var newline = Array.IndexOf(buffer, (byte)'\n', 0, count);
             line.Write(buffer, 0, newline >= 0 ? newline : count);
             if (line.Length > MaxRequestBytes) return null;
             if (newline >= 0) return line.ToArray();
         }
+    });
+
+    public static void WriteLine(Socket socket, string json, TimeSpan limit) => Within(socket, limit, () =>
+    {
+        var data = Encoding.UTF8.GetBytes(json + "\n");
+        for (var sent = 0; sent < data.Length;) sent += socket.Send(data, sent, data.Length - sent, SocketFlags.None);
+        return true;
+    });
+
+    private static T Within<T>(Socket socket, TimeSpan limit, Func<T> work)
+    {
+        using var timeout = new CancellationTokenSource(limit);
+        using var closing = timeout.Token.Register(socket.Dispose);
+        try { return work(); }
+        catch (ObjectDisposedException) { throw new SocketException((int)SocketError.TimedOut); }
     }
 
-    public static async Task WriteLineAsync<T>(Socket socket, T value, CancellationToken cancel)
+#if NETFRAMEWORK
+    /// <summary>The address of a Unix socket: Windows has them, the .NET Framework only lacks this class.</summary>
+    private sealed class UnixAddress(string path) : EndPoint
     {
-        ReadOnlyMemory<byte> data = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value, Options) + "\n");
-        while (data.Length > 0) data = data[await socket.SendAsync(data, cancel)..];
+        private const int Size = 2 + 108; // sockaddr_un
+        public override AddressFamily AddressFamily => AddressFamily.Unix;
+        public override EndPoint Create(SocketAddress address) => new UnixAddress("");
+        public override SocketAddress Serialize()
+        {
+            var bytes = Encoding.UTF8.GetBytes(path);
+            if (bytes.Length >= Size - 2) throw new ArgumentException("the path is too long for a socket");
+            var address = new SocketAddress(AddressFamily.Unix, Size);
+            for (var i = 0; i < bytes.Length; i++) address[2 + i] = bytes[i];
+            return address;
+        }
     }
-
-    public static T? Decode<T>(byte[]? line) where T : class
-    {
-        if (line is null || line.Length == 0) return null;
-        try { return JsonSerializer.Deserialize<T>(line); } catch (JsonException) { return null; }
-    }
+#endif
 }
 
 /// <summary>Accepts `boom` requests and hands each to the app.</summary>
@@ -92,10 +147,10 @@ public sealed class BoomServer(string path, Func<BoomRequest, Task<BoomReply>> h
             throw new InvalidOperationException("another Sonic Boom is already listening");
         }
         File.Delete(path); // a stale socket from a previous run
-        var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        var socket = BoomSocket.New();
         try
         {
-            socket.Bind(new UnixDomainSocketEndPoint(path));
+            socket.Bind(BoomSocket.Address(path));
             socket.Listen(16);
         }
         catch
@@ -104,7 +159,7 @@ public sealed class BoomServer(string path, Func<BoomRequest, Task<BoomReply>> h
             throw;
         }
         listener = socket;
-        _ = Task.Run(() => AcceptAsync(socket));
+        new Thread(() => Accept(socket)) { IsBackground = true, Name = "boom requests" }.Start();
     }
 
     public void Dispose()
@@ -114,19 +169,19 @@ public sealed class BoomServer(string path, Func<BoomRequest, Task<BoomReply>> h
         try { File.Delete(path); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
-    private async Task AcceptAsync(Socket socket)
+    private void Accept(Socket socket)
     {
         while (true)
         {
             Socket client;
-            try { client = await socket.AcceptAsync(); }
+            try { client = socket.Accept(); }
             catch (Exception) when (listener is null) { return; }
             catch (ObjectDisposedException) { return; }
-            catch (SocketException) { await Task.Delay(100); continue; } // out of resources: never stop listening
+            catch (SocketException) { Thread.Sleep(100); continue; } // out of resources: never stop listening
             if (Interlocked.Increment(ref used) > maxConnections)
             {
                 // Refused one at a time, about a second at most each, so a flood can't pile up.
-                await ServeAsync(client, busy: true);
+                ServeAsync(client, busy: true).Wait();
                 Interlocked.Decrement(ref used);
                 continue;
             }
@@ -144,21 +199,19 @@ public sealed class BoomServer(string path, Func<BoomRequest, Task<BoomReply>> h
             try
             {
                 var limit = TimeSpan.FromSeconds(busy ? 1 : 5);
-                byte[]? line;
-                using (var timeout = new CancellationTokenSource(limit)) line = await BoomSocket.ReadLineAsync(client, timeout.Token);
+                var line = BoomSocket.ReadLine(client, limit);
                 if (line is { Length: 0 }) return; // a probe, or it hung up
                 BoomReply reply;
                 if (busy) reply = new(false) { Error = BusyMessage };
-                else if (BoomSocket.Decode<BoomRequest>(line) is { Cmd: not null } request)
+                else if (line is not null && BoomRequest.FromJson(Encoding.UTF8.GetString(line)) is { } request)
                 {
                     try { reply = await handler(request); }
                     catch (Exception) { reply = new(false) { Error = "request failed" }; }
                 }
                 else reply = new(false) { Error = "bad request" };
-                using var writing = new CancellationTokenSource(limit);
-                await BoomSocket.WriteLineAsync(client, reply, writing.Token);
+                BoomSocket.WriteLine(client, reply.ToJson(), limit);
             }
-            catch (Exception error) when (error is SocketException or OperationCanceledException) { }
+            catch (SocketException) { }
         }
     }
 }
@@ -182,16 +235,17 @@ public static class BoomClient
             }
         }
         if (socket is null) return (null, "couldn't reach Sonic Boom (is the app installed?)");
-        using (socket)
+        return await Task.Run<(BoomReply?, string?)>(() =>
         {
+            using var open = socket;
             try
             {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-                await BoomSocket.WriteLineAsync(socket, request, timeout.Token);
-                if (BoomSocket.Decode<BoomReply>(await BoomSocket.ReadLineAsync(socket, timeout.Token)) is { } reply) return (reply, null);
+                var limit = TimeSpan.FromSeconds(20);
+                BoomSocket.WriteLine(socket, request.ToJson(), limit);
+                if (BoomSocket.ReadLine(socket, limit) is { } line && BoomReply.FromJson(Encoding.UTF8.GetString(line)) is { } reply) return (reply, null);
             }
-            catch (Exception error) when (error is SocketException or OperationCanceledException) { }
+            catch (SocketException) { }
             return (null, "Sonic Boom didn't answer");
-        }
+        });
     }
 }

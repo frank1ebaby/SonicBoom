@@ -224,6 +224,32 @@ try
     Note("Chinese text: " + Recent().FirstOrDefault());
     Shot("3-recent");
 
+    Console.WriteLine("• Menus and check boxes");
+    AutomationElement? Option(string menu, string name)
+    {
+        ((ExpandCollapsePattern)Need(menu).GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
+        AutomationElement? option = null;
+        Until(() => (option = Need(menu).FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem), new PropertyCondition(AutomationElement.NameProperty, name)))) is not null, 5);
+        return option;
+    }
+    var deepSeek = Option("Engine", "DeepSeek");
+    Check(deepSeek is not null, "the engine menu opens");
+    Shot("7-menu");
+    ((SelectionItemPattern)deepSeek!.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+    ((ExpandCollapsePattern)Need("Engine").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
+    Check(Until(() => Run(boom, ["--status"]).Out.Contains("engine: deepseek") && Find("CloudVoice") is not null), "choosing DeepSeek switches to it");
+    Check(Option("CloudVoice", "Tide") is { } tide && Pick(tide) && Until(() => Run(boom, ["--status"]).Out.Contains("Tide (tide)")), "choosing a voice", Run(boom, ["--status"]).Out);
+    bool Pick(AutomationElement option) { ((SelectionItemPattern)option.GetCurrentPattern(SelectionItemPattern.Pattern)).Select(); return true; }
+    ((ExpandCollapsePattern)Need("CloudVoice").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
+    ((TogglePattern)Need("Mute").GetCurrentPattern(TogglePattern.Pattern)).Toggle();
+    Check(Until(() => Run(boom, ["--status"]).Out.Contains("muted:  yes")), "Mute check box");
+    Shot("8-deepseek-muted");
+    ((TogglePattern)Need("Mute").GetCurrentPattern(TogglePattern.Pattern)).Toggle();
+    Pick(Option("Engine", "Windows built-in voice")!);
+    ((ExpandCollapsePattern)Need("Engine").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
+    Check(Until(() => Run(boom, ["--status"]).Out.Contains("engine: say")), "and back to the Windows voice");
+
     Console.WriteLine("• Saved keys");
     Click("Settings");
     AutomationElement? key = null;

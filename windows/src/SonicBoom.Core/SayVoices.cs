@@ -30,7 +30,7 @@ public static class SayVoices
     /// has no Chinese voice (they come with the language pack). Better a clear error than silence.
     /// </summary>
     public static bool CannotRead(string text, IReadOnlyList<SayVoice> installed) =>
-        HasChinese(text) && !installed.Any(IsChinese) && !text.Any(char.IsAsciiLetterOrDigit);
+        HasChinese(text) && !installed.Any(IsChinese) && !text.Any(c => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9'));
 
     public const string NoChineseVoice =
         "Windows has no Chinese voice installed: add one in Windows Settings > Time & language > Speech";

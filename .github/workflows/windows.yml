@@ -51,6 +51,11 @@ jobs:
           key: windows-${{ github.run_id }}-${{ github.run_attempt }}
           enableCrossOsArchive: true
           fail-on-cache-miss: true
+      - name: Core tests, on Windows' own .NET
+        shell: pwsh
+        run: |
+          & windows/build/ui-tests/core/CoreTests.exe
+          exit $LASTEXITCODE
       - name: Clear the desktop
         if: matrix.os == 'windows-11-arm'
         shell: pwsh

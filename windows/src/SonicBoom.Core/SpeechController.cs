@@ -89,7 +89,7 @@ public sealed class SpeechController(SpeechLog log)
                                 CancellationToken stop)
     {
         await Task.Yield(); // Speak returns (and the line is listed) before anything can finish
-        var started = Environment.TickCount64;
+        var started = Clock.Now;
         long? fallbackAt = null;
         string? fellBackWith = null;
         LineStatus status;
@@ -118,7 +118,7 @@ public sealed class SpeechController(SpeechLog log)
         catch (Exception error)
         {
             // Cloud engines: any failure, before or during the audio, switches voice at once.
-            fallbackAt = Environment.TickCount64;
+            fallbackAt = Clock.Now;
             sink.Stop();
             status = new(LineState.FellBack, Reason(error, "unexpected error"));
             try
@@ -142,7 +142,7 @@ public sealed class SpeechController(SpeechLog log)
             ("chars", TextCleaner.CharacterCount(text).ToString()), ("result", status.LogWord),
             ("first_audio", Seconds(sink.FirstAudio)), ("fallback_at", Seconds(fallbackAt)),
             ("fallback_voice", fellBackWith is { Length: 0 } ? "default" : fellBackWith ?? "-"),
-            ("total", Seconds(Environment.TickCount64)), ("too_long", tooLong ? "yes" : "no"), ("reason", status.Reason ?? "-"),
+            ("total", Seconds(Clock.Now)), ("too_long", tooLong ? "yes" : "no"), ("reason", status.Reason ?? "-"),
         ]);
         OnStatus?.Invoke(id, status);
     }
@@ -158,7 +158,7 @@ public sealed class SpeechController(SpeechLog log)
         var budget = MaxAudioBytes;
         var maxBytes = MaxAudioBytes;
         var overflowed = false;
-        var started = Environment.TickCount64;
+        var started = Clock.Now;
         var work = Task.Run(() => engine.SynthesizeAsync(text, chunk =>
         {
             if (Volatile.Read(ref overflowed)) return;
@@ -177,7 +177,7 @@ public sealed class SpeechController(SpeechLog log)
         {
             await Task.WhenAny(work, Task.Delay(100, CancellationToken.None));
             if (work.IsCompleted || abandon.IsCancellationRequested) break;
-            if (Environment.TickCount64 - (sink.LastAudio ?? started) <= limit) continue;
+            if (Clock.Now - (sink.LastAudio ?? started) <= limit) continue;
             stalled = true;
             abandon.Cancel();
         }
@@ -199,7 +199,7 @@ public sealed class SpeechController(SpeechLog log)
 /// </summary>
 public sealed class LazySink(Func<IAudioSink> make)
 {
-    private readonly Lock gate = new();
+    private readonly object gate = new();
     private IAudioSink? sink;
     private bool stopped;
     private long? firstAudio, lastAudio;
@@ -218,7 +218,7 @@ public sealed class LazySink(Func<IAudioSink> make)
             {
                 sink ??= make();
                 sink.Enqueue(chunk);
-                lastAudio = Environment.TickCount64;
+                lastAudio = Clock.Now;
                 firstAudio ??= lastAudio;
             }
             catch (Exception error)

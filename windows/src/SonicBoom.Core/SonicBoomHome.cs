@@ -8,7 +8,6 @@
 // SONIC_BOOM_HOME overrides the location (tests).
 
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 
@@ -41,18 +40,22 @@ public sealed class SonicBoomHome
             if (Directory.Exists(path)) return;
             CreatePrivateOnWindows(path);
         }
+#if !NETFRAMEWORK
         else
         {
             Directory.CreateDirectory(path);
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
+#endif
     }
 
     /// <summary>
     /// Access for this user, and for Windows itself and administrators as in any profile folder;
     /// nothing inherited, so a looser parent folder can't let other accounts in.
     /// </summary>
-    [SupportedOSPlatform("windows")]
+#if !NETFRAMEWORK
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+#endif
     private static void CreatePrivateOnWindows(string path)
     {
         var security = new DirectorySecurity();

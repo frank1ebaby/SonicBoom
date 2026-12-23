@@ -1,28 +1,42 @@
 // Settings kept in ~/.sonic-boom/settings.json, with the same names as on the Mac (app/Settings.swift).
 
-using System.Text.Json;
-using System.Text.Json.Serialization;
-
 namespace SonicBoom;
 
 public sealed record Settings
 {
     /// <summary>New settings start on the built-in voice, which works with no key.</summary>
-    [JsonPropertyName("engine")] public string Engine { get; init; } = "say";
+    public string Engine { get; init; } = "say";
     /// <summary>Voice id per engine; missing means the engine's default.</summary>
-    [JsonPropertyName("voices")] public Dictionary<string, string> Voices { get; init; } = [];
-    [JsonPropertyName("muted")] public bool Muted { get; init; }
-    [JsonPropertyName("compact")] public bool Compact { get; init; }
+    public Dictionary<string, string> Voices { get; init; } = [];
+    public bool Muted { get; init; }
+    public bool Compact { get; init; }
     /// <summary>"x y width height", one for each layout.</summary>
-    [JsonPropertyName("windowFrame")] public string? WindowFrame { get; init; }
-    [JsonPropertyName("compactFrame")] public string? CompactFrame { get; init; }
+    public string? WindowFrame { get; init; }
+    public string? CompactFrame { get; init; }
+
+    public string ToJson() => Json.Write(new Dictionary<string, object?>
+    {
+        ["engine"] = Engine, ["voices"] = Voices, ["muted"] = Muted, ["compact"] = Compact,
+        ["windowFrame"] = WindowFrame, ["compactFrame"] = CompactFrame,
+    }, indented: true);
+
+    /// <summary>Throws FormatException if it isn't settings. Anything missing keeps its default.</summary>
+    public static Settings FromJson(string text)
+    {
+        var all = Json.Parse(text) as Dictionary<string, object?> ?? throw new FormatException("not an object");
+        T Read<T>(string name, T otherwise) => !all.TryGetValue(name, out var value) || value is null ? otherwise
+            : value is T typed ? typed : throw new FormatException($"wrong kind of {name}");
+        return new()
+        {
+            Engine = Read("engine", "say"), Muted = Read("muted", false), Compact = Read("compact", false),
+            Voices = Read("voices", new Dictionary<string, object?>()).ToDictionary(v => v.Key, v => v.Value as string ?? throw new FormatException("wrong kind of voice")),
+            WindowFrame = Read<string?>("windowFrame", null), CompactFrame = Read<string?>("compactFrame", null),
+        };
+    }
 }
 
 public sealed class SettingsStore
 {
-    private static readonly JsonSerializerOptions Options = new()
-        { WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
-
     private readonly string path;
     public Settings Settings { get; private set; } = new();
     /// <summary>Set when an unreadable file was set aside as settings.json.bad.</summary>
@@ -34,15 +48,14 @@ public sealed class SettingsStore
         if (!File.Exists(path)) return;
         try
         {
-            Settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(path)) ?? throw new JsonException();
-            if (Settings.Voices is null || Settings.Engine is null) throw new JsonException();
+            Settings = Settings.FromJson(File.ReadAllText(path));
             if (Engine.Parse(Settings.Engine) is null) Settings = Settings with { Engine = "say" };
         }
-        catch (JsonException)
+        catch (FormatException)
         {
             Settings = new();
             RecoveredFromBadFile = true;
-            try { File.Move(path, path + ".bad", overwrite: true); } catch (IOException) { }
+            try { Files.MoveOver(path, path + ".bad"); } catch (IOException) { }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
@@ -68,8 +81,8 @@ public sealed class SettingsStore
         {
             SonicBoomHome.EnsurePrivateFolder(Path.GetDirectoryName(path)!);
             var temp = path + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(next, Options));
-            File.Move(temp, path, overwrite: true);
+            File.WriteAllText(temp, next.ToJson());
+            Files.MoveOver(temp, path);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }

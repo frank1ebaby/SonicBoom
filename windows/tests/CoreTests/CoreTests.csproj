@@ -1,8 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- net10.0 runs anywhere; net48 is what the app itself uses, so Windows runs those tests too. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net10.0;net48</TargetFrameworks>
     <RootNamespace>SonicBoom.Tests</RootNamespace>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../../src/SonicBoom.Core/SonicBoom.Core.csproj" /></ItemGroup>
+  <ItemGroup><Compile Include="../../src/SonicBoom.Core/*.cs" LinkBase="Core" /></ItemGroup>
 </Project>

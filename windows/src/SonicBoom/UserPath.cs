@@ -6,7 +6,7 @@ using Microsoft.Win32;
 
 namespace SonicBoom;
 
-public static partial class UserPath
+public static class UserPath
 {
     public static bool Add(string folder) => Change(entries =>
     {
@@ -27,11 +27,11 @@ public static partial class UserPath
             if (current is not (null or string)) return false; // not something we understand: leave it
             var kind = current is null ? RegistryValueKind.ExpandString : key.GetValueKind("Path");
             var text = current as string ?? "";
-            var entries = text.Split(';', StringSplitOptions.RemoveEmptyEntries).ToList();
+            var entries = text.Split([';'], StringSplitOptions.RemoveEmptyEntries).ToList();
             var before = entries.Count;
             edit(entries);
             if (entries.Count == before) return true;
-            key.SetValue("Path", string.Join(';', entries), kind);
+            key.SetValue("Path", string.Join(";", entries), kind);
             // Tells Explorer, so terminals opened from now on see it without signing out.
             SendMessageTimeout(0xFFFF, 0x001A /* WM_SETTINGCHANGE */, 0, "Environment", 2 /* SMTO_ABORTIFHUNG */, 1000, out _);
             return true;
@@ -42,6 +42,6 @@ public static partial class UserPath
         }
     }
 
-    [LibraryImport("user32.dll", EntryPoint = "SendMessageTimeoutW", StringMarshalling = StringMarshalling.Utf16)]
-    private static partial nint SendMessageTimeout(nint window, uint message, nint wide, string text, uint flags, uint timeout, out nint result);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)]
+    private static extern nint SendMessageTimeout(nint window, uint message, nint wide, string text, uint flags, uint timeout, out nint result);
 }

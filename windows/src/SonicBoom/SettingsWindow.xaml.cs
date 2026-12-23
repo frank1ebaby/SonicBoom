@@ -11,6 +11,7 @@ public partial class SettingsWindow : Window
         this.model = model;
         DataContext = model;
         InitializeComponent();
+        Theme.Dress(this);
         Loaded += (_, _) => Key.Focus();
     }
 

@@ -4,10 +4,9 @@
 //   client → {"event":"text","text":…} (in chunks) → {"event":"finish_text"}
 //   server → binary PCM … → {"event":"finish","code":"success"}
 
-using System.Globalization;
+using System.Net;
 using System.Net.WebSockets;
 using System.Text;
-using System.Text.Json;
 
 namespace SonicBoom;
 
@@ -24,13 +23,19 @@ public sealed class DeepSeekEngine(Uri endpoint, string apiKey, string voice) : 
     public static List<string> TextMessages(string text)
     {
         var messages = new List<string>();
-        var starts = StringInfo.ParseCombiningCharacters(text);
-        for (var i = 0; i < starts.Length; i += ChunkCharacters)
+        var (chunk, count) = (new StringBuilder(), 0);
+        void Send()
         {
-            var end = i + ChunkCharacters < starts.Length ? starts[i + ChunkCharacters] : text.Length;
-            messages.Add(JsonSerializer.Serialize(new Dictionary<string, string>
-                { ["event"] = "text", ["text"] = text[starts[i]..end] }));
+            if (count > 0) messages.Add(Json.Write(new Dictionary<string, object?> { ["event"] = "text", ["text"] = chunk.ToString() }));
+            chunk.Clear();
+            count = 0;
         }
+        foreach (var character in Characters.Split(text))
+        {
+            chunk.Append(character);
+            if (++count == ChunkCharacters) Send();
+        }
+        Send();
         return messages;
     }
 
@@ -38,7 +43,9 @@ public sealed class DeepSeekEngine(Uri endpoint, string apiKey, string voice) : 
     {
         using var socket = new ClientWebSocket();
         socket.Options.SetRequestHeader("Authorization", "Bearer " + apiKey);
+#if !NETFRAMEWORK
         socket.Options.CollectHttpResponseDetails = true;
+#endif
         try
         {
             await socket.ConnectAsync(RequestUri, cancel);
@@ -66,7 +73,11 @@ public sealed class DeepSeekEngine(Uri endpoint, string apiKey, string voice) : 
         {
             // A label without the URL or headers.
             cancel.ThrowIfCancellationRequested();
+#if NETFRAMEWORK
+            var status = (int)(((error.InnerException as WebException)?.Response as HttpWebResponse)?.StatusCode ?? 0);
+#else
             var status = (int)socket.HttpStatusCode;
+#endif
             throw SpeechException.Transport(status is not 0 and not 101 ? $"HTTP {status}" : error.WebSocketErrorCode.ToString());
         }
     }
@@ -74,26 +85,15 @@ public sealed class DeepSeekEngine(Uri endpoint, string apiKey, string voice) : 
     /// <summary>Returns for a successful "finish" message; throws for anything else.</summary>
     private static void CheckFinish(byte[] json)
     {
-        string? name = null, code = null;
-        try
-        {
-            using var document = JsonDocument.Parse(json);
-            if (document.RootElement.ValueKind == JsonValueKind.Object)
-            {
-                name = Text(document.RootElement, "event");
-                code = Text(document.RootElement, "code");
-            }
-        }
-        catch (JsonException) { }
+        var message = Json.ParseObject(Encoding.UTF8.GetString(json));
+        var name = message?.GetValueOrDefault("event") as string;
+        var code = message?.GetValueOrDefault("code") as string;
         if (name != "finish") throw SpeechException.Protocol("unexpected control message");
         if (code != "success") throw SpeechException.Server(KnownCodes.Contains(code) ? code! : "unknown");
     }
 
-    private static string? Text(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
     private static Task SendAsync(ClientWebSocket socket, string text, CancellationToken cancel) =>
-        socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, cancel);
+        socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(text)), WebSocketMessageType.Text, true, cancel);
 
     private static async Task<(WebSocketMessageType, byte[])> ReceiveAsync(ClientWebSocket socket, CancellationToken cancel)
     {
@@ -101,7 +101,7 @@ public sealed class DeepSeekEngine(Uri endpoint, string apiKey, string voice) : 
         using var message = new MemoryStream();
         while (true)
         {
-            var part = await socket.ReceiveAsync(buffer, cancel);
+            var part = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), cancel);
             if (part.MessageType == WebSocketMessageType.Close) return (part.MessageType, []);
             message.Write(buffer, 0, part.Count);
             if (message.Length > MaxMessageBytes) throw SpeechException.Protocol("message too large");

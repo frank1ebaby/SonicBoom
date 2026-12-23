@@ -52,7 +52,7 @@ public static class Engine
     {
         if (kind == EngineKind.Say) throw SpeechException.InvalidConfig("the built-in voice is not a streaming engine");
         var key = value(DeepSeekKey)?.Trim();
-        if (string.IsNullOrEmpty(key)) throw SpeechException.MissingCredentials(DeepSeekKey);
+        if (key is null or "") throw SpeechException.MissingCredentials(DeepSeekKey);
         if (!kind.BuiltInVoices().ContainsKey(voice)) throw SpeechException.InvalidConfig("DeepSeek voice (stella or tide)");
         return new DeepSeekEngine(DeepSeekUrl, key, voice);
     }

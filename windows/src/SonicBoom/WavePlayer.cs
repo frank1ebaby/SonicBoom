@@ -5,12 +5,12 @@ using System.Runtime.InteropServices;
 
 namespace SonicBoom;
 
-public sealed unsafe partial class WavePlayer : IAudioSink
+public sealed unsafe class WavePlayer : IAudioSink
 {
-    private readonly Lock gate = new();
+    private readonly object gate = new();
     private readonly Queue<nint> playing = new();
     private readonly AutoResetEvent played = new(false);
-    private readonly TaskCompletionSource heard = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<bool> heard = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly int bytesPerSecond;
     private readonly nint device;
     private byte? carry;
@@ -43,7 +43,7 @@ public sealed unsafe partial class WavePlayer : IAudioSink
             // A chunk may split a sample: the odd byte waits for the next one.
             var extra = carry is null ? 0 : 1;
             var usable = (pcm.Length + extra) & ~1;
-            byte? next = (pcm.Length + extra) % 2 == 1 ? pcm[^1] : null;
+            byte? next = (pcm.Length + extra) % 2 == 1 ? pcm[pcm.Length - 1] : null;
             if (usable > 0)
             {
                 var samples = new byte[usable];
@@ -60,7 +60,7 @@ public sealed unsafe partial class WavePlayer : IAudioSink
     {
         lock (gate)
         {
-            if (closed || playing.Count == 0) heard.TrySetResult();
+            if (closed || playing.Count == 0) heard.TrySetResult(true);
             else
             {
                 Write(new byte[bytesPerSecond / 10 & ~3]); // a little silence, so the last word isn't clipped
@@ -79,22 +79,23 @@ public sealed unsafe partial class WavePlayer : IAudioSink
             waveOutReset(device); // everything queued is handed back at once
         }
         played.Set();
-        heard.TrySetResult();
+        heard.TrySetResult(true);
     }
 
     /// <summary>Queues one buffer; a header and its samples share one block of memory.</summary>
     private void Write(byte[] samples)
     {
-        var header = (WaveHeader*)NativeMemory.AllocZeroed((nuint)(sizeof(WaveHeader) + samples.Length));
+        var header = (WaveHeader*)Marshal.AllocHGlobal(sizeof(WaveHeader) + samples.Length);
+        *header = default;
         header->Data = (byte*)(header + 1);
         header->Length = (uint)samples.Length;
-        samples.CopyTo(new Span<byte>(header->Data, samples.Length));
+        Marshal.Copy(samples, 0, (nint)header->Data, samples.Length);
         var error = waveOutPrepareHeader(device, header, (uint)sizeof(WaveHeader));
         if (error == 0) error = waveOutWrite(device, header, (uint)sizeof(WaveHeader));
         if (error != 0)
         {
             waveOutUnprepareHeader(device, header, (uint)sizeof(WaveHeader));
-            NativeMemory.Free(header);
+            Marshal.FreeHGlobal((nint)header);
             throw SpeechException.Playback($"audio device, error {error}"); // e.g. unplugged mid-message
         }
         playing.Enqueue((nint)header);
@@ -108,13 +109,13 @@ public sealed unsafe partial class WavePlayer : IAudioSink
             played.WaitOne(200);
             lock (gate)
             {
-                while (playing.TryPeek(out var next) && (((WaveHeader*)next)->Flags & 1 /* WHDR_DONE */) != 0)
+                while (playing.Count > 0 && (((WaveHeader*)playing.Peek())->Flags & 1 /* WHDR_DONE */) != 0)
                 {
-                    playing.Dequeue();
+                    var next = playing.Dequeue();
                     waveOutUnprepareHeader(device, (WaveHeader*)next, (uint)sizeof(WaveHeader));
-                    NativeMemory.Free((void*)next);
+                    Marshal.FreeHGlobal(next);
                 }
-                if (finishing && playing.Count == 0) heard.TrySetResult();
+                if (finishing && playing.Count == 0) heard.TrySetResult(true);
                 if (!closed || playing.Count > 0) continue;
                 waveOutClose(device);
                 played.Dispose();
@@ -141,12 +142,12 @@ public sealed unsafe partial class WavePlayer : IAudioSink
         public nint Next, Reserved;
     }
 
-    [LibraryImport("winmm.dll")] private static partial int waveOutOpen(out nint device, uint id, WaveFormat* format, nint callback, nint instance, uint flags);
-    [LibraryImport("winmm.dll")] private static partial int waveOutPrepareHeader(nint device, WaveHeader* header, uint size);
-    [LibraryImport("winmm.dll")] private static partial int waveOutUnprepareHeader(nint device, WaveHeader* header, uint size);
-    [LibraryImport("winmm.dll")] private static partial int waveOutWrite(nint device, WaveHeader* header, uint size);
-    [LibraryImport("winmm.dll")] private static partial int waveOutReset(nint device);
-    [LibraryImport("winmm.dll")] private static partial int waveOutClose(nint device);
+    [DllImport("winmm.dll")] private static extern int waveOutOpen(out nint device, uint id, WaveFormat* format, nint callback, nint instance, uint flags);
+    [DllImport("winmm.dll")] private static extern int waveOutPrepareHeader(nint device, WaveHeader* header, uint size);
+    [DllImport("winmm.dll")] private static extern int waveOutUnprepareHeader(nint device, WaveHeader* header, uint size);
+    [DllImport("winmm.dll")] private static extern int waveOutWrite(nint device, WaveHeader* header, uint size);
+    [DllImport("winmm.dll")] private static extern int waveOutReset(nint device);
+    [DllImport("winmm.dll")] private static extern int waveOutClose(nint device);
 }
 
 /// <summary>
@@ -155,21 +156,21 @@ public sealed unsafe partial class WavePlayer : IAudioSink
 /// </summary>
 public sealed class FileSink(string folder, int sampleRate) : IAudioSink
 {
-    private readonly System.IO.MemoryStream pcm = new();
+    private readonly MemoryStream pcm = new();
     private readonly CancellationTokenSource stop = new();
 
-    public void Enqueue(byte[] chunk) { lock (pcm) pcm.Write(chunk); }
+    public void Enqueue(byte[] chunk) { lock (pcm) pcm.Write(chunk, 0, chunk.Length); }
 
     public async Task FinishAsync()
     {
         byte[] data;
         lock (pcm) data = pcm.ToArray();
-        var path = System.IO.Path.Combine(folder, $"{DateTime.Now:HHmmss-fff}.wav");
-        using (var file = new System.IO.BinaryWriter(System.IO.File.Create(path)))
+        var path = Path.Combine(folder, $"{DateTime.Now:HHmmss-fff}.wav");
+        using (var file = new BinaryWriter(File.Create(path)))
         {
-            file.Write("RIFF"u8); file.Write(36 + data.Length); file.Write("WAVEfmt "u8); file.Write(16);
+            file.Write("RIFF".ToCharArray()); file.Write(36 + data.Length); file.Write("WAVEfmt ".ToCharArray()); file.Write(16);
             file.Write((short)1); file.Write((short)1); file.Write(sampleRate); file.Write(sampleRate * 2);
-            file.Write((short)2); file.Write((short)16); file.Write("data"u8); file.Write(data.Length); file.Write(data);
+            file.Write((short)2); file.Write((short)16); file.Write("data".ToCharArray()); file.Write(data.Length); file.Write(data);
         }
         try { await Task.Delay(TimeSpan.FromSeconds(data.Length / (sampleRate * 2.0)), stop.Token); } catch (OperationCanceledException) { }
     }

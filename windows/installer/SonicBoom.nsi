@@ -1,6 +1,6 @@
 ; Sonic Boom's installer: just for this user, no administrator rights. Built by scripts/build.sh.
 ;
-;   %LOCALAPPDATA%\Programs\Sonic Boom\app   the window and the .NET files it needs
+;   %LOCALAPPDATA%\Programs\Sonic Boom\app   the window
 ;   %LOCALAPPDATA%\Programs\Sonic Boom\bin   boom, on this user's PATH
 ;
 ; Settings (~\.sonic-boom) and saved keys (Credential Manager) are never touched, also on uninstall.

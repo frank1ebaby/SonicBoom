@@ -20,7 +20,7 @@ public sealed class AppModel : INotifyPropertyChanged
     private readonly SpeechController controller;
     private readonly BoomServer server;
     private readonly AppLog log;
-    private readonly TaskCompletionSource ready = new();
+    private readonly TaskCompletionSource<bool> ready = new();
     private readonly HashSet<Guid> keyTests = [];
     private Dictionary<string, string> savedKeys = [];
 
@@ -35,7 +35,7 @@ public sealed class AppModel : INotifyPropertyChanged
         credentials = new CredentialStore(home);
         var testAudio = home.IsCustom ? Environment.GetEnvironmentVariable("SONIC_BOOM_TEST_AUDIO") : null;
         IAudioSink Sink(int rate, int channels) =>
-            string.IsNullOrEmpty(testAudio) ? new WavePlayer(rate, channels) : new FileSink(testAudio, rate);
+            testAudio is null or "" ? new WavePlayer(rate, channels) : new FileSink(testAudio, rate);
         windowsVoice = new WindowsVoice(Sink);
         controller = new SpeechController(new SpeechLog(home.SpeechLogPath))
         {
@@ -80,7 +80,7 @@ public sealed class AppModel : INotifyPropertyChanged
         Changed(nameof(SayVoice));
         KeysChanged();
         if (StatusTone != Tone.Error) SetIdleStatus();
-        ready.TrySetResult();
+        ready.TrySetResult(true);
     }
 
     public void Shutdown()
@@ -104,7 +104,8 @@ public sealed class AppModel : INotifyPropertyChanged
         get => engine.Label();
         set
         {
-            var next = SonicBoom.Engine.All.FirstOrDefault(e => e.Label() == value, engine);
+            if (!SonicBoom.Engine.All.Any(e => e.Label() == value)) return;
+            var next = SonicBoom.Engine.All.First(e => e.Label() == value);
             if (next == engine) return;
             engine = next;
             store.Update(store.Settings with { Engine = next.Id() });

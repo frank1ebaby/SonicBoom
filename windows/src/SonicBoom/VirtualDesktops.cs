@@ -7,7 +7,7 @@ using Microsoft.Win32;
 
 namespace SonicBoom;
 
-public static partial class VirtualDesktops
+public static class VirtualDesktops
 {
     private static readonly Lazy<IVirtualDesktopManager?> Manager = new(() =>
     {
@@ -42,5 +42,5 @@ public static partial class VirtualDesktops
         [PreserveSig] int MoveWindowToDesktop(nint window, in Guid desktop);
     }
 
-    [LibraryImport("user32.dll")] private static partial nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
 }

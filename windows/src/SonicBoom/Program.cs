@@ -13,7 +13,7 @@ using System.Windows;
 
 namespace SonicBoom;
 
-public static partial class Program
+public static class Program
 {
     [STAThread]
     public static int Main(string[] args)
@@ -24,7 +24,7 @@ public static partial class Program
         var background = args.Contains("--background");
         var home = SonicBoomHome.Current();
         // One window per home folder, so tests never collide with the real app.
-        var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(home.Root.ToLowerInvariant())))[..16];
+        var id = HomeId(home.Root);
         using var only = new Mutex(initiallyOwned: true, $@"Local\SonicBoom-{id}", out var first);
         if (!first)
         {
@@ -32,8 +32,9 @@ public static partial class Program
             return 0;
         }
 
-        var app = new Application { ThemeMode = ThemeMode.System };
+        var app = new Application();
         var log = new AppLog(home);
+        Theme.Start(app);
         app.DispatcherUnhandledException += (_, e) => log.Write($"unhandled: {e.Exception}");
         AppDomain.CurrentDomain.UnhandledException += (_, e) => log.Write($"fatal: {e.ExceptionObject}");
         log.Write($"start {BoomCli.Version} on Windows {Environment.OSVersion.Version} ({RuntimeInformation.OSArchitecture}, app {RuntimeInformation.ProcessArchitecture})");
@@ -43,6 +44,12 @@ public static partial class Program
         return app.Run(window);
     }
 
+    private static string HomeId(string folder)
+    {
+        using var hash = SHA256.Create();
+        return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(folder.ToLowerInvariant())), 0, 8).Replace("-", "");
+    }
+
     private static void ShowRunningCopy()
     {
         using var me = Process.GetCurrentProcess();
@@ -50,7 +57,7 @@ public static partial class Program
         {
             using (other)
             {
-                if (other.Id == me.Id || other.SessionId != me.SessionId || other.MainWindowHandle == 0) continue;
+                if (other.Id == me.Id || other.SessionId != me.SessionId || other.MainWindowHandle == IntPtr.Zero) continue;
                 if (IsIconic(other.MainWindowHandle)) ShowWindow(other.MainWindowHandle, 9 /* SW_RESTORE */);
                 SetForegroundWindow(other.MainWindowHandle);
                 return;
@@ -58,28 +65,28 @@ public static partial class Program
         }
     }
 
-    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool IsIconic(nint window);
-    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool ShowWindow(nint window, int command);
-    [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool SetForegroundWindow(nint window);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsIconic(nint window);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool ShowWindow(nint window, int command);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetForegroundWindow(nint window);
 }
 
 /// <summary>~/.sonic-boom/logs/app.log: starts, installed voices and errors. Never the spoken text.</summary>
 public sealed class AppLog(SonicBoomHome home)
 {
-    private readonly Lock gate = new();
+    private readonly object gate = new();
     public void Write(string line)
     {
         lock (gate)
         {
             try
             {
-                var path = System.IO.Path.Combine(home.Root, "logs", "app.log");
+                var path = Path.Combine(home.Root, "logs", "app.log");
                 SonicBoomHome.EnsurePrivateFolder(home.Root);
-                SonicBoomHome.EnsurePrivateFolder(System.IO.Path.GetDirectoryName(path)!);
-                if (System.IO.File.Exists(path) && new System.IO.FileInfo(path).Length > 1_000_000) System.IO.File.Move(path, path + ".1", true);
-                System.IO.File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}");
+                SonicBoomHome.EnsurePrivateFolder(Path.GetDirectoryName(path)!);
+                if (File.Exists(path) && new FileInfo(path).Length > 1_000_000) Files.MoveOver(path, path + ".1");
+                File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}");
             }
-            catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException) { }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
     }
 }

@@ -9,7 +9,7 @@ namespace SonicBoom;
 public sealed class WindowsVoice(Func<int, int, IAudioSink> makeSink)
 {
     private readonly Lazy<List<SayVoice>> installed = new(() =>
-        SpeechSynthesizer.AllVoices.Select(v => new SayVoice(v.DisplayName, v.Language)).DistinctBy(v => v.Name).ToList());
+        SpeechSynthesizer.AllVoices.Select(v => new SayVoice(v.DisplayName, v.Language)).GroupBy(v => v.Name).Select(v => v.First()).ToList());
 
     /// <summary>Slow the first time; call it off the window's thread.</summary>
     public IReadOnlyList<SayVoice> Installed => installed.Value;
@@ -26,7 +26,7 @@ public sealed class WindowsVoice(Func<int, int, IAudioSink> makeSink)
 
         using var stream = await synthesizer.SynthesizeTextToStreamAsync(text).AsTask(cancel);
         using var bytes = new MemoryStream();
-        await stream.AsStreamForRead().CopyToAsync(bytes, cancel);
+        await stream.AsStreamForRead().CopyToAsync(bytes, 81920, cancel);
         var (rate, channels, pcm) = ReadWav(bytes.ToArray());
 
         var sink = makeSink(rate, channels);
@@ -55,7 +55,7 @@ public sealed class WindowsVoice(Func<int, int, IAudioSink> makeSink)
                 rate = BitConverter.ToInt32(wav, at + 4);
                 if (BitConverter.ToUInt16(wav, at + 14) != 16) break;
             }
-            if (name == "data" && rate > 0) return (rate, channels, wav[at..(int)Math.Min(wav.Length, at + (long)size)]);
+            if (name == "data" && rate > 0) return (rate, channels, wav.Skip(at).Take((int)Math.Min(wav.Length - at, (long)size)).ToArray());
             at = (int)Math.Min(int.MaxValue / 2, at + (long)size + (size & 1));
         }
         throw SpeechException.Playback("the built-in voice's audio format");

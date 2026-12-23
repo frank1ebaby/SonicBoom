@@ -37,7 +37,7 @@ sealed class FakeEngine(params Func<Action<byte[]>, CancellationToken, Task>[] s
 }
 
 /// <summary>A local WebSocket server that answers each text message with what `Reply` returns.</summary>
-sealed class MockServer : IAsyncDisposable
+sealed class MockServer : IDisposable
 {
     private readonly HttpListener listener = new();
     private readonly Task loop;
@@ -74,14 +74,14 @@ sealed class MockServer : IAsyncDisposable
                 var buffer = new byte[64 * 1024];
                 while (true)
                 {
-                    var part = await socket.ReceiveAsync(buffer, default);
+                    var part = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), default);
                     if (part.MessageType == WebSocketMessageType.Close) break;
                     var text = Encoding.UTF8.GetString(buffer, 0, part.Count);
                     Received.Enqueue(text);
                     foreach (var answer in Reply(text))
                     {
-                        if (answer is byte[] pcm) await socket.SendAsync(pcm, WebSocketMessageType.Binary, true, default);
-                        else await socket.SendAsync(Encoding.UTF8.GetBytes((string)answer), WebSocketMessageType.Text, true, default);
+                        if (answer is byte[] pcm) await socket.SendAsync(new ArraySegment<byte>(pcm), WebSocketMessageType.Binary, true, default);
+                        else await socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes((string)answer)), WebSocketMessageType.Text, true, default);
                     }
                 }
             }
@@ -89,10 +89,10 @@ sealed class MockServer : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public void Dispose()
     {
         listener.Close();
-        await loop;
+        loop.Wait();
     }
 }
 
