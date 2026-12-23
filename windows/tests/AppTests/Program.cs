@@ -247,6 +247,7 @@ try
     Run(boom, ["--tts", "say", "全部是中文。"]);
     Until(() => Recent().FirstOrDefault()?.StartsWith("全部是中文。, speaking") == false, 20);
     Note("Chinese text: " + Recent().FirstOrDefault());
+    Input.Guard(); // nothing may cover the window while its colors are measured
     Shot("3-recent");
     var newest = Find("Recent")!.FindFirst(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)).Current.BoundingRectangle;
     var contrast = Contrast(new(newest.X + 9, newest.Y + 6, 70, 20)); // the start of the message
