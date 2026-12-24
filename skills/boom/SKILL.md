@@ -20,7 +20,9 @@ boom --help                     # everything else
 - **Engines** (`--tts`): `say` (the macOS voice), `deepseek`, `elevenlabs`, `doubao` (Doubao,
   3.0 voices) or `cloud` (Doubao (legacy), older 2.0 and 1.0 voices). `--tone` is a voice ID or a voice's name
   (as `boom --status` lists them) for that engine. Without them, the engine and voice chosen in the app are used.
-- **Messages** are at most 800 characters. A new message interrupts the one still playing.
+- **Messages** are at most 800 characters. Your new message interrupts your older one; other agents
+  keep speaking. `--stop` and `--mute` silence every agent, so use them only when the user asks.
+  `boom --stop --from <name>` stops only the agent that speaks with `boom --from <name>`.
 - **What to send:** short, plain spoken sentences. `boom` drops markdown, code blocks, links and
   emoji, but text written to be heard sounds much better.
 - **Exit codes:** `0` ok, `1` error, `2` usage, `3` muted. Muted is the user's choice: don't retry

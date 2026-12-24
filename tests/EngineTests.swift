@@ -777,6 +777,170 @@ func testController() async {
     try? FileManager.default.removeItem(at: dir)
 }
 
+/// Several agents speak at once; a new message cuts off only its own speaker's older one (0.10.0).
+@MainActor
+func testSpeakTogether() async {
+    section("Speaking together")
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("boom-tests-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let log = SpeechLog(url: dir.appendingPathComponent("speech.log"))
+    let says = Recorder()
+    final class Statuses { var all: [UUID: LineStatus] = [:] }
+    func make() -> (SpeechController, Statuses) {
+        let c = makeController(FakeEngine(Array(repeating: .audioThenHang, count: 40)), says: says, log: log).0
+        c.makeSink = { SilentSink() }
+        let statuses = Statuses()
+        c.onStatus = { statuses.all[$0] = $1 }
+        return (c, statuses)
+    }
+    func id(_ reply: SpeakReply) -> UUID { if case .accepted(let id) = reply { return id }; return UUID() }
+    func settle() async { try? await Task.sleep(nanoseconds: 80_000_000) }
+
+    var (c, statuses) = make()
+    let a1 = id(c.speak("a1", engine: .cloud, voice: "", speaker: "A"))
+    let b1 = id(c.speak("b1", engine: .deepseek, voice: "", speaker: "B"))
+    let w1 = id(c.speak("w1", engine: .cloud, voice: ""))
+    await settle()
+    check([a1, b1, w1].allSatisfy { statuses.all[$0] == .speaking }, "A, B and the window speak at the same time")
+    let a2 = id(c.speak("a2", engine: .cloud, voice: "", speaker: "A"))
+    await settle()
+    check(statuses.all[a1] == .interrupted && statuses.all[a2] == .speaking, "A's new message cuts off A's older one")
+    check(statuses.all[b1] == .speaking && statuses.all[w1] == .speaking, "B and the window keep speaking")
+    c.stop()
+    await settle()
+    check([a2, b1, w1].allSatisfy { statuses.all[$0] == .interrupted } && says.all.isEmpty, "Stop stops everyone, with no fallback")
+
+    // At most 10; a speaker already among them can still replace its own message.
+    (c, statuses) = make()
+    check(SpeechController.maxTogether == 10, "ten at most")
+    let ids = (0..<10).map { id(c.speak("m", engine: .cloud, voice: "", speaker: "agent \($0)")) }
+    check(c.speak("one too many", engine: .cloud, voice: "", speaker: "agent 10") == .busy, "the 11th speaker is refused")
+    let again = id(c.speak("newer", engine: .cloud, voice: "", speaker: "agent 3"))
+    await settle()
+    check(ids.enumerated().allSatisfy { statuses.all[$1] == ($0 == 3 ? .interrupted : .speaking) } && statuses.all[again] == .speaking,
+          "nobody else is disturbed")
+    c.setMuted(true)
+    await settle()
+    check(statuses.all.values.allSatisfy { $0 == .interrupted }, "Mute stops everyone")
+    c.setMuted(false)
+
+    // A finished message frees its place.
+    let quick = makeController(FakeEngine([]), says: says, log: log).0
+    for i in 0..<10 { quick.speak("m", engine: .cloud, voice: "", speaker: "s\(i)") }
+    await quick.waitForCurrent()
+    check(quick.speak("next", engine: .cloud, voice: "", speaker: "s10") != .busy, "finished messages free their places")
+    await quick.waitForCurrent()
+
+    // One speaker's failure is its own: the other isn't cut off.
+    let mixed = FakeEngine([.audioThenHang, .fail(.transport("x"))])
+    let m = makeController(mixed, says: says, log: log).0
+    let mixedStatuses = Statuses()
+    m.onStatus = { mixedStatuses.all[$0] = $1 }
+    let ok = id(m.speak("fine", engine: .cloud, voice: "", speaker: "A"))
+    await settle()
+    let bad = id(m.speak("falls back", engine: .cloud, voice: "", speaker: "B"))
+    await settle()
+    check(mixedStatuses.all[ok] == .speaking && mixedStatuses.all[bad]?.reason != nil && says.all.last == "|falls back",
+          "one falls back while the other keeps speaking")
+    m.stop()
+    await settle()
+    log.flush()
+    let text = (try? String(contentsOf: log.url, encoding: .utf8)) ?? ""
+    check(text.contains("together=3") && text.contains("together=10") && !text.contains("agent 3"), "log counts speakers, without naming them")
+}
+
+/// `boom --stop --from <name>` through the real command and socket, with a real controller (0.10.0).
+@MainActor
+func testStopOneSpeaker(binary: String) async {
+    section("Stopping one speaker")
+    let dir = URL(fileURLWithPath: "/tmp/booms-\(getpid())")
+    try? FileManager.default.removeItem(at: dir)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let says = Recorder()
+    let c = makeController(FakeEngine(Array(repeating: .audioThenHang, count: 20)), says: says,
+                           log: SpeechLog(url: dir.appendingPathComponent("speech.log"))).0
+    c.makeSink = { SilentSink() }
+    final class Statuses { var byText: [String: LineStatus] = [:]; var texts: [UUID: String] = [:] }
+    let statuses = Statuses()
+    c.onStatus = { id, status in if let text = statuses.texts[id] { statuses.byText[text] = status } }
+    let server = BoomServer(path: dir.appendingPathComponent("boom.sock").path) { request in
+        if request.cmd == .stop { c.stop(only: request.speaker) }
+        if request.cmd == .speak, let text = request.text,
+           case .accepted(let id) = c.speak(text, engine: .cloud, voice: "", speaker: request.speaker ?? "boom") {
+            statuses.texts[id] = text
+            statuses.byText[text] = .speaking
+        }
+        return BoomReply(ok: true, result: "accepted")
+    }
+    do { try server.start() } catch { check(false, "server starts: \(error)"); return }
+    defer { server.stop() }
+    let env = ["SONIC_BOOM_HOME": dir.path, "PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory()]
+    func boom(_ args: [String], _ extra: [String: String] = [:]) async -> Int32 {
+        let result = await runProcess(binary, ["--cli"] + args, env: env.merging(extra) { $1 })
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        return result.0
+    }
+    func speaking(_ text: String) -> Bool { statuses.byText[text] == .speaking }
+
+    _ = await boom(["--from", "Friday", "f1"])
+    _ = await boom(["--from", "jarvis", "j1"])
+    check(speaking("f1") && speaking("j1"), "two named speakers talk together")
+    var code = await boom(["--stop", "--from", "nobody"])
+    check(code == 0 && speaking("f1") && speaking("j1"), "a name that isn't speaking: exit 0, nobody stopped")
+    code = await boom(["--stop", "--from", " fRIDAY "], ["BOOM_FROM": "jarvis"])
+    check(code == 0 && statuses.byText["f1"] == .interrupted && speaking("j1"),
+          "one stops and the other keeps talking; case and spaces don't matter")
+    _ = await boom(["--from", "Friday", "f2"])
+    code = await boom(["--stop", "--from", " "])
+    check(code == 2 && speaking("f2") && speaking("j1"), "a blank name is refused and stops nobody")
+    code = await boom(["--stop"], ["BOOM_FROM": "friday"])
+    check(code == 0 && statuses.byText["f2"] == .interrupted && statuses.byText["j1"] == .interrupted,
+          "plain --stop stops everyone, even with BOOM_FROM set")
+    check(says.all.isEmpty, "a stop is never a fallback")
+}
+
+func testCaller() {
+    section("Who is calling boom")
+    typealias P = Caller.Process
+    func find(_ from: String? = nil, _ env: [String: String] = [:], _ ancestors: [P] = [], folder: String = "/p",
+              arguments: [Int32: [String]] = [:]) -> Caller {
+        Caller.find(from: from, environment: env, ancestors: ancestors, folder: folder) { arguments[$0] ?? [] }
+    }
+    let tab1 = [P(pid: 5, name: "zsh", terminal: nil), P(pid: 4, name: "claude", terminal: 11), P(pid: 3, name: "zsh", terminal: 11)]
+    let tab2 = [P(pid: 9, name: "bash", terminal: nil), P(pid: 8, name: "claude", terminal: 12)]
+    let a = ["CLAUDE_CODE_SESSION_ID": "a"], b = ["CLAUDE_CODE_SESSION_ID": "b"]
+    check(find(nil, a, tab1) != find(nil, b, tab1), "two Claude Code sessions differ")
+    check(find(nil, a, tab1) == find(nil, a, tab2) && find(nil, a).name == "Claude Code", "one session is one speaker, tool call or hook")
+    check(find(nil, ["CODEX_THREAD_ID": "t"]).name == "Codex", "Codex by its thread")
+    let both = a.merging(["CODEX_THREAD_ID": "t"]) { $1 }
+    check(find(nil, both).key != find(nil, a).key && find(nil, both, [P(pid: 2, name: "codex", terminal: nil)] + tab1).name == "Codex",
+          "Codex started by Claude Code is its own speaker")
+    // Codex's notify: the thread ID is only in the JSON handed to the calling script.
+    let script = [P(pid: 7, name: "bash", terminal: nil)]
+    let json = #"{"type":"agent-turn-complete","thread-id":"t","last-assistant-message":"secret reply"}"#
+    let notify = find(nil, [:], script, arguments: [7: ["bash", "notify.sh", json]])
+    check(notify == find(nil, ["CODEX_THREAD_ID": "t"]), "notify and the same thread's commands are one speaker")
+    check(!notify.key.contains("secret") && find(nil, [:], script, arguments: [7: ["{\"thread-id\" broken"]]) == .unknown,
+          "only the ID is taken; bad JSON is ignored")
+    // No session ID.
+    check(find(nil, [:], tab1) != find(nil, [:], tab2), "two terminal tabs differ")
+    check(find(nil, [:], tab1) == find(nil, [:], Array(tab1.dropFirst())), "a hook without a terminal belongs to its agent's tab")
+    let app = [P(pid: 21, name: "python3.12", terminal: nil), P(pid: 20, name: "codex", terminal: nil)]
+    let later = [P(pid: 22, name: "-zsh", terminal: nil), P(pid: 20, name: "codex", terminal: nil)]
+    check(find(nil, [:], app) == find(nil, [:], later) && find(nil, [:], app).name == "Codex", "hook scripts are skipped")
+    check(find(nil, [:], app) != find(nil, [:], app, folder: "/q"), "one app, two folders: two speakers")
+    check(find() == .unknown, "nothing known")
+    // By hand.
+    check(find(" Jarvis ", a, tab1) == Caller(key: "from:jarvis", name: "Jarvis") && find("jarvis", b).key == "from:jarvis", "--from wins, ignoring case")
+    check(find("  ", a) == find(nil, a), "a blank --from is ignored")
+    check(find("window").key != Caller.window && find("boom").key != Caller.unknown.key, "a name can't pose as the window")
+    // The real process list.
+    let count = withUnsafeBytes(of: Int32(2)) { Array($0) }
+    check(Caller.parseArguments(count + Array("/bin/x\0\0\0x\0hi\0SECRET=1\0".utf8)) == ["x", "hi"], "arguments parsed, environment left out")
+    check(Caller.parseArguments([]) == [] && Caller.parseArguments(count) == [] && Caller.parseArguments(count + [120]) == [], "short data is safe")
+    check(Caller.ancestors().first?.pid == getppid(), "finds the calling process")
+}
+
 func testCLIParsing() {
     section("CLI options")
     let p = { (args: [String], env: [String: String]) in try? BoomCLI.parse(args, environment: env) }
@@ -789,6 +953,11 @@ func testCLIParsing() {
           "--update takes no text and no other command")
     check(p([], ["BOOM_TTS": "deepseek", "BOOM_TONE": "tide"]).map { $0.engine == "deepseek" && $0.voice == "tide" } == true, "env defaults")
     check(p(["--tts", "cloud"], ["BOOM_TTS": "say"])?.engine == "cloud", "flag beats env")
+    check(p(["--from", "jarvis", "hi"], ["BOOM_FROM": "x"])?.from == "jarvis" && p(["hi"], ["BOOM_FROM": "x"])?.from == "x", "--from, BOOM_FROM")
+    check(p(["--from"], [:]) == nil, "--from needs a name")
+    check(p(["--stop", "--from", "x"], ["BOOM_FROM": "y"]).map { $0.fromFlag && $0.from == "x" } == true
+          && p(["--stop"], ["BOOM_FROM": "y"])?.fromFlag == false, "--stop tells --from from BOOM_FROM")
+    check(p(["--stop", "--from", "  "], [:]) == nil, "--stop with a blank --from is a mistake, not everyone")
     check(p(["--mute"], [:])?.command == .mute, "--mute")
     check(p(["--", "--mute"], [:])?.words == ["--mute"], "-- ends options")
     check(p(["--tts", "bogus"], [:]) == nil, "bad engine")
@@ -826,18 +995,21 @@ func testSocketAndBinary(binary: String) async {
     try? FileManager.default.removeItem(at: dir)
     let path = dir.appendingPathComponent("boom.sock").path
     let got = Recorder()
+    let callers = Recorder()
     var muted = false
     let server = BoomServer(path: path) { request in
+        callers.add("\(request.speaker ?? "-")|\(request.from ?? "-")")
         got.add("\(request.cmd.rawValue)|\(request.text ?? "")|\(request.engine ?? "-")|\(request.voice ?? "-")")
         switch request.cmd {
         case .speak:
+            if request.text == "crowded" { return BoomReply(ok: true, result: "busy") }
             if request.text == "needs a voice" { return BoomReply(ok: true, result: "no-voice") }
             return BoomReply(ok: true, result: muted ? "muted" : "accepted")
         case .mute: muted = true; return BoomReply(ok: true, muted: true)
         case .unmute: muted = false; return BoomReply(ok: true, muted: false)
         case .stop: return BoomReply(ok: true)
         case .status: return BoomReply(ok: true, muted: muted, engine: "cloud", voice: "",
-                                       keys: ["cloud": "saved", "deepseek": "shell"], compact: true,
+                                       keys: ["cloud": "saved", "deepseek": "shell"], speaking: 2, compact: true,
                                        savedVoices: ["deepseek": ["tide", "my_voice"]])
         }
     }
@@ -872,6 +1044,19 @@ func testSocketAndBinary(binary: String) async {
     r = await runProcess(boom, ["needs a voice"], env: env)
     check(r.0 == 1 && r.2.contains("No voice ID set in Sonic Boom"), "no voice ID → exit 1 with a clear message")
 
+    // Who is calling travels with the message (0.10.0).
+    let session = env.merging(["CLAUDE_CODE_SESSION_ID": "s1"]) { $1 }
+    r = await runProcess(boom, ["hi"], env: session)
+    check(callers.all.last == "claude:s1|Claude Code", "boom says which session is calling: \(callers.all.last ?? "")")
+    r = await runProcess(boom, ["--from", "Jarvis", "hi"], env: session)
+    check(callers.all.last == "from:jarvis|Jarvis", "--from names the speaker")
+    let notify = boomDir.appendingPathComponent("notify.sh").path
+    try? "#!/bin/bash\n\"\(boom)\" final reply\ntrue\n".write(toFile: notify, atomically: true, encoding: .utf8)
+    r = await runProcess("/bin/bash", [notify, #"{"type":"agent-turn-complete","thread-id":"t9"}"#], env: env)
+    check(callers.all.last == "codex:t9|Codex", "a Codex notify script is known by its thread: \(callers.all.last ?? "")")
+    r = await runProcess(boom, ["crowded"], env: env)
+    check(r.0 == 1 && r.2.contains("10 others are already speaking"), "too many speakers → exit 1 with a clear message")
+
     r = await runProcess(boom, ["--mute"], env: env)
     check(r.0 == 0 && got.all.last?.hasPrefix("mute") == true, "--mute")
     r = await runProcess(boom, ["muted?"], env: env)
@@ -881,6 +1066,7 @@ func testSocketAndBinary(binary: String) async {
     check(r.1.contains("cloud key: saved in Settings") && r.1.contains("deepseek key: from your shell (~/.zshrc or ~/.zshenv)"),
           "--status shows where each key comes from")
     check(r.1.contains("compact: yes (pinned on top)"), "--status shows compact mode")
+    check(r.1.contains("speaking: 2"), "--status shows how many are speaking")
     check(r.1.contains("deepseek voices: tide, my_voice") && r.1.contains("cloud voices: (none saved)"),
           "--status lists saved voices")
     r = await runProcess(boom, ["--unmute"], env: env)
@@ -1588,8 +1774,10 @@ struct EngineTests {
         testVoiceNames()
         await testDeepSeekEngine()
         await testController()
+        await testSpeakTogether()
+        testCaller()
         if binary.isEmpty { print("(skipping socket tests: no binary given)") }
-        else { await testSocketAndBinary(binary: binary) }
+        else { await testSocketAndBinary(binary: binary); await testStopOneSpeaker(binary: binary) }
         await testConnectionLimit()
         print(failures == 0 ? "PASS: \(checks) checks" : "FAILED: \(failures) of \(checks) checks")
         exit(failures == 0 ? 0 : 1)
