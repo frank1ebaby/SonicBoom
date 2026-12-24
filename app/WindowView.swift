@@ -404,7 +404,8 @@ struct HistoryRow: View {
                     .lineLimit(1).truncationMode(.middle)
                     .help(line.voice)
                 if line.fromCLI {
-                    Text("boom")
+                    Text(line.from.map { "boom · \($0)" } ?? "boom")
+                        .lineLimit(1)
                         .font(.caption2.weight(.medium))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)

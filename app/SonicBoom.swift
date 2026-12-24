@@ -32,6 +32,8 @@ struct SpokenLine: Identifiable {
     let engine: EngineKind
     let voice: String
     let fromCLI: Bool
+    /// Which agent sent it, when known (0.10.0).
+    let from: String?
     var status: LineStatus
     /// Over the length limit: only the short notice was read (0.8.0).
     var tooLong = false
@@ -132,7 +134,10 @@ final class BoomModel: ObservableObject {
     /// Bumped to ask the text box to take keyboard focus.
     @Published private(set) var focusRequest = 0
 
-    var isSpeaking: Bool { lines.contains { $0.status == .speaking } }
+    /// Messages playing now, oldest first; several agents can speak at once (0.10.0). Kept apart from
+    /// `lines`, which can be cleared or outgrown while a message still plays.
+    @Published private(set) var speaking: [SpokenLine] = []
+    var isSpeaking: Bool { !speaking.isEmpty }
 
     func requestFocus() { focusRequest += 1 }
 
@@ -574,14 +579,15 @@ final class BoomModel: ObservableObject {
             return
         }
         let text = "This is \(engine.label), ready to speak."
-        let (result, id) = start(text, engine: engine, voice: savedVoice(for: engine), fromCLI: false)
+        let (result, id) = start(text, engine: engine, voice: savedVoice(for: engine))
         if let id {
             keyTests[id] = engine
             keyTestNames[id] = testedName(engine)
             keyMessages[engine] = nil   // the user hears the result; only a failure is shown
         } else {
-            keyMessages[engine] = KeyMessage(result == "muted" ? "Muted: turn off Mute to test." : "Couldn't start the test.",
-                                             isError: true)
+            keyMessages[engine] = KeyMessage(result == "muted" ? "Muted: turn off Mute to test."
+                                             : result == "busy" ? "Too many are speaking; try again in a moment."
+                                             : "Couldn't start the test.", isError: true)
         }
     }
 
@@ -599,13 +605,15 @@ final class BoomModel: ObservableObject {
             // `--tone` takes an ID or a voice's name (0.9.0).
             let voice = request.voice.map { resolveVoice($0, for: engine) }
                 ?? (engine == self.engine ? self.voice : savedVoice(for: engine))
-            let result = speak(request.text ?? "", engine: engine, voice: voice, fromCLI: true)
+            let result = start(request.text ?? "", engine: engine, voice: voice,
+                               caller: Caller(key: request.speaker ?? Caller.unknown.key,
+                                              name: request.from.flatMap(VoiceNames.cleaned))).result
             return BoomReply(ok: true, result: result, update: updateForReply(status: false))
         case .mute, .unmute:
             muted = request.cmd == .mute
             return BoomReply(ok: true, muted: muted, update: updateForReply(status: false))
         case .stop:
-            controller.stop()
+            controller.stop(only: request.speaker)   // everyone, unless `--from` named one
             return BoomReply(ok: true, update: updateForReply(status: false))
         case .status:
             await waitUntilReady()   // key sources are known once the launch read is done
@@ -614,25 +622,22 @@ final class BoomModel: ObservableObject {
             var names: [String: [String: String]] = [:]
             for engine in Credentials.cloudEngines { names[engine.rawValue] = namedVoices(for: engine) }
             return BoomReply(ok: true, muted: muted, engine: engine.rawValue, voice: voice, keys: keys,
-                             compact: compact, savedVoices: savedVoices, voiceNames: names,
+                             speaking: speaking.count, compact: compact, savedVoices: savedVoices, voiceNames: names,
                              elevenLabsModel: elevenLabsModel.rawValue, update: updateForReply(status: true))
         }
     }
 
     /// Speaks with the window's engine and voice; returns the result ("accepted", "muted",
-    /// "no-voice", "empty").
+    /// "no-voice", "empty", "busy").
     @discardableResult
     func speak(_ raw: String) -> String {
-        speak(raw, engine: engine, voice: voice, fromCLI: false)
+        start(raw, engine: engine, voice: voice).result
     }
 
-    private func speak(_ raw: String, engine: EngineKind, voice rawVoice: String, fromCLI: Bool) -> String {
-        start(raw, engine: engine, voice: rawVoice, fromCLI: fromCLI).result
-    }
-
-    /// Starts a line; returns the CLI result word and, when accepted, the line's id.
+    /// Starts a line for the window, or for a `boom` caller; returns the CLI result word and, when
+    /// accepted, the line's id.
     private func start(_ raw: String, engine: EngineKind, voice rawVoice: String,
-                       fromCLI: Bool) -> (result: String, id: UUID?) {
+                       caller: Caller? = nil) -> (result: String, id: UUID?) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let voice = rawVoice.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return ("empty", nil) }
@@ -641,33 +646,47 @@ final class BoomModel: ObservableObject {
             setStatus("Enter a voice ID.", error: true)
             return ("no-voice", nil)
         }
-        switch controller.speak(text, engine: engine, voice: voice) {
+        switch controller.speak(text, engine: engine, voice: voice, speaker: caller?.key ?? Caller.window) {
         case .muted:
             setStatus("Muted. Unmute to speak.", error: true)
             return ("muted", nil)
         case .empty:
             return ("empty", nil)
+        case .busy:
+            // The caller is told; the window's status keeps showing what's playing.
+            if caller == nil { setStatus("\(SpeechController.maxTogether) others are already speaking.", error: true) }
+            return ("busy", nil)
         case .accepted(let id):
             let shown = voice.isEmpty ? (engine == .say ? "system voice" : engine.defaultVoice) : voice
-            var line = SpokenLine(id: id, text: text, engine: engine, voice: shown, fromCLI: fromCLI, status: .speaking)
+            var line = SpokenLine(id: id, text: text, engine: engine, voice: shown, fromCLI: caller != nil,
+                                  from: caller?.name, status: .speaking)
             line.tooLong = TextCleaner.clean(text).count > SpeechController.maxCharacters
             lines.insert(line, at: 0)
             if lines.count > BoomModel.historyLimit { lines.removeLast(lines.count - BoomModel.historyLimit) }
-            // Without a key the macOS voice speaks at once: say so rather than "via Doubao".
-            if engine != .say, keySource(engine) == .none {
-                setStatus("Speaking via the macOS built-in voice: no \(engine.label) key yet.")
-            } else {
-                setStatus("Speaking via \(engine.label).")
-            }
+            speaking.append(line)
+            showPlaying()
             return ("accepted", id)
         }
     }
 
+    /// The status line for what's playing now, or for nothing.
+    private func showPlaying() {
+        guard let line = speaking.last else { return setStatus(muted ? "Muted." : "Engine Ready.") }
+        if speaking.count > 1 {
+            setStatus("\(speaking.count) speaking at once.")
+        // Without a key the macOS voice speaks at once: say so rather than "via Doubao".
+        } else if line.engine != .say, keySource(line.engine) == .none {
+            setStatus("Speaking via the macOS built-in voice: no \(line.engine.label) key yet.")
+        } else {
+            setStatus("Speaking via \(line.engine.label).")
+        }
+    }
+
     private func lineChanged(_ id: UUID, _ status: LineStatus) {
-        guard let index = lines.firstIndex(where: { $0.id == id }) else { return }
-        lines[index].status = status
-        let engine = lines[index].engine
-        if let tested = keyTests[id], status != .speaking {
+        if let index = lines.firstIndex(where: { $0.id == id }) { lines[index].status = status }
+        guard status != .speaking, let index = speaking.firstIndex(where: { $0.id == id }) else { return }
+        let engine = speaking.remove(at: index).engine
+        if let tested = keyTests[id] {
             keyTests[id] = nil
             let testedName = keyTestNames.removeValue(forKey: id) ?? tested.label
             // A reason may end in its own full stop (a 3.0 voice refusal does, 0.8.0).
@@ -684,16 +703,13 @@ final class BoomModel: ObservableObject {
             }
         }
         switch status {
-        case .spoken where index == 0: setStatus("Engine Ready.")
         // It was heard, just not with the engine asked for: orange, not red (0.8.0). The reason
         // is in Recent.
-        case .fellBack where index == 0:
+        case .fellBack:
             setStatus("Spoken with the macOS built-in voice: \(engine.label) didn't work.", warning: true)
         case .failed: setStatus("\(engine.label) failed.", error: true)
-        // Stop, a new line or Mute: once nothing is playing, back to idle (0.8.0).
-        case .interrupted where !lines.contains(where: { $0.status == .speaking }):
-            setStatus(muted ? "Muted." : "Engine Ready.")
-        default: break
+        // Spoken, or cut off by Stop, Mute or a newer message: what's still playing, else idle.
+        default: showPlaying()
         }
     }
 

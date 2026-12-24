@@ -9,6 +9,10 @@ struct BoomRequest: Codable, Equatable {
     var text: String?
     var engine: String?
     var voice: String?
+    /// Which speaker this is, so it cuts off only its own older message, and its name for Recent
+    /// when known (0.10.0, `Caller`). With `stop`, the only speaker to stop; without one, everyone.
+    var speaker: String?
+    var from: String?
 }
 
 struct BoomReply: Codable, Equatable {
@@ -20,6 +24,8 @@ struct BoomReply: Codable, Equatable {
     var error: String?
     /// Where each cloud engine's key comes from ("saved", "shell", "none"); never the key.
     var keys: [String: String]?
+    /// How many are speaking right now (0.10.0).
+    var speaking: Int?
     /// Whether Compact and Pin is on (set in the window only).
     var compact: Bool?
     /// Voice IDs saved in Settings ▸ Voices, per cloud engine (0.4.0).

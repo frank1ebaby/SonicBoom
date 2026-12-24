@@ -20,6 +20,7 @@
 **Using it**
 - [What can the window do?](#what-can-the-window-do)
 - [What can `boom` do?](#what-can-boom-do)
+- [Can several agents speak at once?](#can-several-agents-speak-at-once)
 - [How do I make my agent speak every reply?](#how-do-i-make-my-agent-speak-every-reply)
 - [How should my agent talk when it's being heard?](#how-should-my-agent-talk-when-its-being-heard)
 - [My agent's replies are full of markdown and code. Will that sound odd?](#my-agents-replies-are-full-of-markdown-and-code-will-that-sound-odd)
@@ -164,11 +165,12 @@ your password and click **Always Allow** ("Allow" alone asks again at every laun
 
 ### What can the window do?
 
-- **Type and press Enter** to speak. A new message interrupts the one still playing.
+- **Type and press Enter** to speak. A new message interrupts the one you typed before, not agents
+  speaking with `boom`.
 - **Compact and Pin** shrinks the window to the text box and keeps it above other windows, on
   every desktop. Apps in full screen cover it.
 - **Mute** silences everything, including `boom`, until you unmute.
-- **Recent** shows the last 10 messages, in memory only.
+- **Recent** shows the last 10 messages and which agent sent each, in memory only.
 - Messages can be up to 800 characters.
 
 ### What can `boom` do?
@@ -178,11 +180,26 @@ boom "Hello"                       # speak
 echo "Hello" | boom                # speak what's piped in
 boom --tts deepseek --tone Tide "Hello"   # pick the engine and voice (by name or ID)
 boom --status                      # engine, voice, mute, where each key comes from
-boom --mute | --unmute | --stop
+boom --mute | --unmute | --stop    # for everyone
+boom --stop --from jarvis          # stop one agent; the others keep talking
 boom --help                        # everything else
 ```
 
 `boom` opens Sonic Boom in the background if it isn't running.
+
+### Can several agents speak at once?
+
+Yes, up to 10. Each agent session has its own voice channel: agents talk over each other, and a new
+message interrupts only the same agent's older one. **Stop** and **Mute** silence everyone;
+`boom --stop --from jarvis` stops only the agent speaking as `jarvis`.
+
+- **Give each agent its own voice**, so you can tell them apart: `boom --tone Bella "…"`.
+- **It works by itself** with Claude Code, Codex and agents in separate terminal tabs. If two agents
+  still interrupt each other, name them: `boom --from jarvis "…"`. This can happen with Codex's
+  Stop hook in the ChatGPT app, when two conversations share a folder.
+- **Agents that type in the window** share its text box, so they do interrupt each other.
+- **Cloud voices** may limit how many messages run at once. The provider sets that limit; a message
+  over it is spoken with the macOS voice instead.
 
 ### How do I make my agent speak every reply?
 

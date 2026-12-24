@@ -4,6 +4,16 @@ What's new in each version of Sonic Boom, newest first. Downloads are on the
 [Releases](https://github.com/frank1ebaby/SonicBoom/releases) page; Sonic Boom shows the same notes
 in **Settings ▸ Updates**.
 
+## 0.10.0
+
+### What's New
+
+- **Several agents can speak at once**, up to 10. A new message now interrupts only the same agent's
+  older one, instead of whoever is speaking. **Stop** and **Mute** still silence everyone.
+- Sonic Boom tells agents apart by itself. If it mixes two up, name them: `boom --from jarvis "…"`.
+- `boom --stop --from jarvis` stops only that agent; the others keep talking.
+- **Recent** shows which agent sent a message, and `boom --status` shows how many are speaking.
+
 ## 0.9.1 (2026-12-20)
 
 ### Fixes

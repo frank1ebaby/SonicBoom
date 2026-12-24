@@ -1,6 +1,6 @@
 // `boom`: the command-line side of Sonic Boom. The same executable as the app, started as `boom`
 // (a symlink) or with `--cli`. It hands text to the running app, opening it in the background if
-// needed, so the window and the terminal share one player and one mute switch.
+// needed, so the window and the terminal share one app and one mute switch.
 
 import Foundation
 
@@ -26,24 +26,31 @@ enum BoomCLI {
                        cloud, stella/tide for deepseek, an ElevenLabs voice ID for
                        elevenlabs, a macOS voice name for say. --voice is the same option.
                        Default: BOOM_TONE, else the voice set in the app window.
-      --mute           mute Sonic Boom (stops the current line)
+      --from <name>    who is speaking, e.g. --from jarvis. Only needed if Sonic Boom
+                       mixes up two agents. Default: BOOM_FROM, else found out by itself.
+      --mute           mute Sonic Boom (stops everyone)
       --unmute         unmute Sonic Boom
-      --stop           stop the current line
+      --stop           stop everyone who is speaking. With --from <name>, stop only
+                       that speaker (BOOM_FROM doesn't count here).
       --status         show engine, voice, mute, compact mode, where each key comes from
                        and the voices saved in Settings ▸ Voices
-      --dry-run        print the engine, voice and cleaned text; speak nothing
+      --dry-run        print the engine, voice, caller and cleaned text; speak nothing
       --version        show the Sonic Boom version
       --update         install the latest Sonic Boom release (keeps settings and keys)
       -h, --help       show this help
 
-    A new message interrupts the one still playing. If a cloud voice fails or goes
-    quiet for 5 seconds, the message is spoken with the macOS built-in voice instead.
+    Several agents can speak at once (up to \(SpeechController.maxTogether)). A new message interrupts only the
+    same agent's older one. If a cloud voice fails or goes quiet for 5 seconds, the
+    message is spoken with the macOS built-in voice instead.
     Exit codes: 0 ok · 1 error · 2 usage · 3 muted
     """
 
     struct Options: Equatable {
         var engine: String?
         var voice: String?
+        var from: String?
+        /// `from` was given with `--from`, not BOOM_FROM: only then does it narrow `--stop`.
+        var fromFlag = false
         var command: BoomRequest.Command = .speak
         var dryRun = false
         var help = false
@@ -58,6 +65,7 @@ enum BoomCLI {
         var options = Options()
         options.engine = env["BOOM_TTS"].flatMap { $0.isEmpty ? nil : $0 }
         options.voice = env["BOOM_TONE"].flatMap { $0.isEmpty ? nil : $0 }
+        options.from = env["BOOM_FROM"].flatMap { $0.isEmpty ? nil : $0 }
         var i = 0
         var onlyWords = false
         func value(_ flag: String) throws -> String {
@@ -77,6 +85,9 @@ enum BoomCLI {
             switch arg {
             case "--tts": options.engine = try value(arg)
             case "--tone", "--voice": options.voice = try value(arg)
+            case "--from":
+                options.from = try value(arg)
+                options.fromFlag = true
             case "--mute": try setCommand(.mute)
             case "--unmute": try setCommand(.unmute)
             case "--stop": try setCommand(.stop)
@@ -98,6 +109,10 @@ enum BoomCLI {
         }
         if options.update && (options.command != .speak || !options.words.isEmpty || options.dryRun) {
             throw ParseError.message("--update takes no text and no other command")
+        }
+        // A script passing an empty name by mistake must not silence everyone.
+        if options.command == .stop, options.fromFlag, VoiceNames.cleaned(options.from ?? "") == nil {
+            throw ParseError.message("--from needs a name")
         }
         if options.command != .speak && !options.words.isEmpty {
             throw ParseError.message("--\(options.command.rawValue) takes no text")
@@ -123,7 +138,9 @@ enum BoomCLI {
         if options.update { return BoomUpdate.run(environment: env) }
 
         if options.command != .speak {
-            return send(BoomRequest(cmd: options.command), env: env)
+            let only = options.command == .stop && options.fromFlag
+                ? Caller.find(from: options.from, environment: env).key : nil
+            return send(BoomRequest(cmd: options.command, speaker: only), env: env)
         }
 
         if !options.words.isEmpty {
@@ -150,11 +167,14 @@ enum BoomCLI {
             let cleaned = TextCleaner.clean(text)
             print("engine: \(options.engine ?? "(app setting)")")
             print("voice:  \(options.voice ?? "(app setting)")")
+            print("from:   \(Caller.find(from: options.from, environment: env).name ?? "(this terminal or program)")")
             print("text:   \(cleaned.count > SpeechController.maxCharacters ? SpeechController.tooLongNotice : cleaned)")
             return Exit.ok.rawValue
         }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Exit.ok.rawValue }
-        return send(BoomRequest(cmd: .speak, text: text, engine: options.engine, voice: options.voice), env: env)
+        let caller = Caller.find(from: options.from, environment: env)
+        return send(BoomRequest(cmd: .speak, text: text, engine: options.engine, voice: options.voice,
+                                speaker: caller.key, from: caller.name), env: env)
     }
 
     private static func send(_ request: BoomRequest, env: [String: String]) -> Int32 {
@@ -174,6 +194,9 @@ enum BoomCLI {
         switch request.cmd {
         case .speak:
             if reply.result == "muted" { return fail("Sonic Boom is muted (boom --unmute)", .muted) }
+            if reply.result == "busy" {
+                return fail("\(SpeechController.maxTogether) others are already speaking; try again in a moment", .error)
+            }
             if reply.result == "no-voice" {
                 return fail("No voice ID set in Sonic Boom; pick one in the window or pass --tone", .error)
             }
@@ -187,6 +210,7 @@ enum BoomCLI {
             }
             print("voice:  \(reply.voice.flatMap { $0.isEmpty ? nil : shown($0, reply.engine) } ?? "(default)")")
             print("muted:  \(reply.muted == true ? "yes" : "no")")
+            print("speaking: \(reply.speaking ?? 0)")
             print("compact: \(reply.compact == true ? "yes (pinned on top)" : "no")")
             for engine in Credentials.cloudEngines {
                 let source = reply.keys?[engine.rawValue].flatMap(KeySource.init(rawValue:)) ?? .none

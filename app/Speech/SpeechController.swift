@@ -40,12 +40,16 @@ enum SpeakReply: Equatable, Sendable {
     case accepted(UUID)
     case muted
     case empty
+    /// `SpeechController.maxTogether` others are already speaking (0.10.0).
+    case busy
 }
 
 @MainActor
 final class SpeechController {
     nonisolated static let maxCharacters = 800
     nonisolated static let tooLongNotice = "This message is too long to read aloud."
+    /// At most this many speakers at once, so a runaway script can't start dozens of voices (0.10.0).
+    nonisolated static let maxTogether = 10
 
     /// The user's shell environment (credentials), loaded once by the app.
     var environment: [String: String] = [:]
@@ -72,8 +76,16 @@ final class SpeechController {
     let log: SpeechLog
     /// The app saves this in settings.json; the controller only enforces it.
     private(set) var muted: Bool
-    private var current: Task<Void, Never>?
-    private var currentSink: LazySink?
+
+    /// One message being spoken.
+    private struct Playing {
+        let id: UUID
+        let sink: LazySink
+        let task: Task<Void, Never>
+    }
+    /// What each speaker is saying now: one message each, all heard together (0.10.0). A speaker is
+    /// an agent, a terminal or the window (`Caller`); its new message cuts off only its own.
+    private var playing: [String: Playing] = [:]
 
     init(log: SpeechLog = SpeechLog(), muted: Bool = false) {
         self.log = log
@@ -85,46 +97,56 @@ final class SpeechController {
         if value { stop() }
     }
 
-    /// Stops whatever is playing, right now.
-    func stop() {
-        currentSink?.stop()
-        current?.cancel()
-        current = nil
-        currentSink = nil
+    /// Stops everyone, right now, or only `speaker`; does nothing if they aren't speaking.
+    func stop(only speaker: String? = nil) {
+        if let speaker { return stop(speaker) }
+        for speaker in Array(playing.keys) { stop(speaker) }
     }
 
-    /// Starts speaking and returns at once; progress is reported through `onStatus`.
+    private func stop(_ speaker: String) {
+        guard let message = playing.removeValue(forKey: speaker) else { return }
+        message.sink.stop()
+        message.task.cancel()
+    }
+
+    /// Starts speaking and returns at once; progress is reported through `onStatus`. Cuts off what
+    /// `speaker` was still saying, and nobody else.
     @discardableResult
-    func speak(_ text: String, engine: EngineKind, voice: String) -> SpeakReply {
+    func speak(_ text: String, engine: EngineKind, voice: String, speaker: String = Caller.window) -> SpeakReply {
         if muted { return .muted }
         var cleaned = TextCleaner.clean(text)
         guard !cleaned.isEmpty else { return .empty }
         let tooLong = cleaned.count > Self.maxCharacters
         if tooLong { cleaned = Self.tooLongNotice }
+        guard playing[speaker] != nil || playing.count < Self.maxTogether else { return .busy }
 
-        stop()
+        stop(speaker)
         let id = UUID()
         let voice = voice.isEmpty ? engine.defaultVoice : voice
         let sink = LazySink(make: makeSink)
-        currentSink = sink
         onStatus?(id, .speaking)
-        current = Task { [weak self] in
-            await self?.run(id: id, text: cleaned, engine: engine, voice: voice, sink: sink, tooLong: tooLong)
+        let together = playing.count + 1
+        let task: Task<Void, Never> = Task { [weak self] in
+            await self?.run(id: id, speaker: speaker, text: cleaned, engine: engine, voice: voice, sink: sink,
+                            tooLong: tooLong, together: together)
         }
+        playing[speaker] = Playing(id: id, sink: sink, task: task)
         return .accepted(id)
     }
 
-    /// Waits for the current message to finish (tests).
-    func waitForCurrent() async { await current?.value }
+    /// Waits for every message playing now to finish (tests).
+    func waitForCurrent() async {
+        for message in Array(playing.values) { await message.task.value }
+    }
 
-    private func run(id: UUID, text: String, engine kind: EngineKind, voice: String,
-                     sink: LazySink, tooLong: Bool) async {
+    private func run(id: UUID, speaker: String, text: String, engine kind: EngineKind, voice: String,
+                     sink: LazySink, tooLong: Bool, together: Int) async {
         let started = Date()
         var fallbackAt: Date?
         var fellBackWith: String?
         func finish(_ status: LineStatus) {
             sink.stop()
-            if currentSink === sink { currentSink = nil }
+            if playing[speaker]?.id == id { playing[speaker] = nil }
             let fields: KeyValuePairs<String, String> = ["engine": kind.rawValue, "voice": voice.isEmpty ? "default" : voice,
                       "chars": "\(text.count)", "result": status.logWord,
                       "first_audio": sink.firstAudio.map { String(format: "%.2fs", $0.timeIntervalSince(started)) } ?? "-",
@@ -132,6 +154,7 @@ final class SpeechController {
                       "fallback_voice": fellBackWith.map { $0.isEmpty ? "default" : $0.replacingOccurrences(of: " ", with: "_") } ?? "-",
                       "total": String(format: "%.2fs", Date().timeIntervalSince(started)),
                       "too_long": tooLong ? "yes" : "no",
+                      "together": "\(together)",
                       "reason": status.reason?.replacingOccurrences(of: " ", with: "_") ?? "-"]
             log.write(fields)
             onStatus?(id, status)
