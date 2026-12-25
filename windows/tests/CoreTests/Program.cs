@@ -608,6 +608,16 @@ Section("boom ↔ app socket");
     server.Start();
     async Task<(int Code, string Out, string Err)> Boom(string[] args, string? stdin = null)
     {
+        // The request before may still be letting go of its place: then ask again, as boom's message says.
+        while (true)
+        {
+            var reply = await Once(args, stdin);
+            if (!reply.Err.Contains("busy")) return reply;
+            await Task.Delay(20);
+        }
+    }
+    async Task<(int Code, string Out, string Err)> Once(string[] args, string? stdin = null)
+    {
         var (o, e) = (new StringWriter(), new StringWriter());
         var code = await BoomCli.RunAsync(args, home, () => { }, stdin is not null, () => stdin ?? "", TextReader.Null, o, e);
         return (code, o.ToString(), e.ToString());
@@ -625,19 +635,9 @@ Section("boom ↔ app socket");
     var count = seen.Count;
     Check((await Boom([], "  \n")).Code == 0 && seen.Count == count, "blank text sends nothing");
     Check((await Boom(["--dry-run", "**Hi**"])).Out.Contains("text:   Hi") && seen.Count == count, "--dry-run speaks nothing");
-    // The request before may still be letting go of its place: then ask again, as boom's message says.
-    async Task<(int Code, string Out, string Err)> Hold()
-    {
-        while (true)
-        {
-            var reply = await Boom(["hold"]);
-            if (!reply.Err.Contains("busy")) return reply;
-            await Task.Delay(20);
-        }
-    }
-    var held = new[] { Hold(), Hold() };
+    var held = new[] { Boom(["hold"]), Boom(["hold"]) };
     while (seen.Count < count + 2) await Task.Delay(10);
-    var busy = await Boom(["one more"]);
+    var busy = await Once(["one more"]);
     Check(busy.Code == 1 && busy.Err.Contains("busy"), "too many at once: told to try again");
     hold.SetResult(true);
     Check((await Task.WhenAll(held)).All(r => r.Code == 0), "held requests still answered");

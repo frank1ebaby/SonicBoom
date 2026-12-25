@@ -168,7 +168,7 @@ void ClearDesktop()
         window.SetFocus();
     }
     Input.Guard = guard;
-    if (Input.FrontProcess() != running!.Id) throw new InvalidOperationException("can't get to the front: " + Input.State());
+    if (calm < 6) throw new InvalidOperationException("can't get to the front: " + Input.State());
 }
 /// <summary>How different the lightest and darkest spots of an area on screen are, 0 to 255.</summary>
 int Contrast(System.Windows.Rect area)
