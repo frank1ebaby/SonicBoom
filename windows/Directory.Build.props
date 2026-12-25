@@ -2,7 +2,7 @@
   <!-- Shared by every project. The version is Windows' own (releases are tagged windows-v<version>). -->
   <PropertyGroup>
     <Version>0.1.0</Version>
-    <InformationalVersion>0.1.0-test2</InformationalVersion>
+    <InformationalVersion>0.1.0-test3</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>Sonic Boom</Product>
     <Company>Sonic Boom</Company>
@@ -14,6 +14,8 @@
     <Deterministic>true</Deterministic>
     <DebugType>none</DebugType>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- The public key that updates must be signed with. The update tests use one of their own. -->
+    <ReleaseKey Condition="'$(ReleaseKey)' == ''">$(MSBuildThisFileDirectory)release-key.txt</ReleaseKey>
     <!-- Lets Linux and macOS build the Windows projects. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <!-- Everything built goes in windows/build (git-ignored). -->

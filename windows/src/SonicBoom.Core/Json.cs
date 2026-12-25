@@ -1,6 +1,7 @@
-// The little JSON that Sonic Boom needs: its settings, the boom ↔ app messages, saved keys and
-// DeepSeek's text messages. The .NET Framework has no small JSON reader of its own.
+// The little JSON that Sonic Boom needs: its settings, the boom ↔ app messages, saved keys, the
+// speech services' messages and GitHub's list of releases. The .NET Framework has no small JSON reader of its own.
 
+using System.Collections;
 using System.Globalization;
 using System.Text;
 
@@ -27,7 +28,7 @@ public static class Json
     }
 
     /// <summary>One line, or indented. Null values in objects are left out.</summary>
-    public static string Write(IEnumerable<KeyValuePair<string, object?>> value, bool indented = false)
+    public static string Write(object? value, bool indented = false)
     {
         var result = new StringBuilder();
         Write(result, value, indented ? 0 : -1);
@@ -41,8 +42,7 @@ public static class Json
             case null: to.Append("null"); break;
             case bool yes: to.Append(yes ? "true" : "false"); break;
             case string text: Quote(to, text); break;
-            case IEnumerable<KeyValuePair<string, string>> texts:
-                Write(to, texts.Select(t => new KeyValuePair<string, object?>(t.Key, t.Value)), indent); break;
+            case int or long or double: to.Append(Convert.ToString(value, CultureInfo.InvariantCulture)); break;
             case IEnumerable<KeyValuePair<string, object?>> pairs:
                 to.Append('{');
                 var first = true;
@@ -58,6 +58,19 @@ public static class Json
                 }
                 if (indent >= 0 && !first) to.Append('\n').Append(' ', indent * 2);
                 to.Append('}');
+                break;
+            case IDictionary map:
+                Write(to, map.Keys.Cast<string>().Select(k => new KeyValuePair<string, object?>(k, map[k])), indent); break;
+            case IEnumerable list:
+                to.Append('[');
+                var any = false;
+                foreach (var item in list)
+                {
+                    if (any) to.Append(indent >= 0 ? ", " : ",");
+                    any = true;
+                    Write(to, item, -1);
+                }
+                to.Append(']');
                 break;
             default: throw new ArgumentException($"no JSON for {value.GetType()}");
         }

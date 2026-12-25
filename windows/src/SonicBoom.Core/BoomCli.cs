@@ -21,17 +21,23 @@ public static class BoomCli
       boom                 interactive: each line you type is spoken (Ctrl-Z, Enter to quit)
 
     Options:
-      --tts <engine>   deepseek (DeepSeek) · say (Windows built-in voice)
+      --tts <engine>   doubao (Doubao, 3.0 voices) · cloud (Doubao (legacy),
+                       older 2.0 and 1.0 voices) · deepseek (DeepSeek) · elevenlabs
+                       (ElevenLabs) · say (Windows built-in voice)
                        Default: BOOM_TTS, else the engine chosen in the app window.
-      --tone <voice>   a voice ID or name: stella/tide for deepseek, a Windows voice
-                       name for say. --voice is the same option.
+      --tone <voice>   a voice ID, or the name of a voice in Settings ▸ Voices
+                       (e.g. Bella): a 3.0 voice for doubao, a 2.0 or 1.0 voice for
+                       cloud, stella/tide for deepseek, an ElevenLabs voice ID for
+                       elevenlabs, a Windows voice name for say. --voice is the same option.
                        Default: BOOM_TONE, else the voice set in the app window.
       --mute           mute Sonic Boom (stops the current line)
       --unmute         unmute Sonic Boom
       --stop           stop the current line
-      --status         show engine, voice, mute, compact mode and where each key comes from
+      --status         show engine, voice, mute, compact mode, where each key comes from
+                       and the voices saved in Settings ▸ Voices
       --dry-run        print the engine, voice and cleaned text; speak nothing
       --version        show the Sonic Boom version
+      --update         install the latest Sonic Boom release (keeps settings and keys)
       -h, --help       show this help
 
     A new message interrupts the one still playing. If a cloud voice fails or goes
@@ -47,6 +53,7 @@ public static class BoomCli
         public bool DryRun { get; set; }
         public bool Help { get; set; }
         public bool Version { get; set; }
+        public bool Update { get; set; }
         public List<string> Words { get; } = [];
     }
 
@@ -74,6 +81,7 @@ public static class BoomCli
                 case "--dry-run": options.DryRun = true; break;
                 case "-h" or "--help": options.Help = true; break;
                 case "--version": options.Version = true; break;
+                case "--update": options.Update = true; break;
                 case "--": onlyWords = true; break;
                 default:
                     if (arg.StartsWith('-') && arg.Length > 1) throw new ParseException($"unknown option {arg}");
@@ -82,15 +90,17 @@ public static class BoomCli
             }
         }
         if (options.Engine is { } engine && SonicBoom.Engine.Parse(engine) is null)
-            throw new ParseException($"unknown engine '{engine}' (this test build has deepseek and say)");
+            throw new ParseException($"unknown engine '{engine}' (doubao, cloud, deepseek, elevenlabs, say)");
+        if (options.Update && (options.Command != "speak" || options.Words.Count > 0 || options.DryRun))
+            throw new ParseException("--update takes no text and no other command");
         if (options.Command != "speak" && options.Words.Count > 0)
             throw new ParseException($"--{options.Command} takes no text");
         return options;
     }
 
-    /// <summary>`launch` opens the app; `input` is stdin.</summary>
+    /// <summary>`launch` opens the app; `input` is stdin; `programFolder` is where boom itself is.</summary>
     public static async Task<int> RunAsync(string[] args, SonicBoomHome home, Action launch, bool inputRedirected,
-                                           Func<string> readAll, TextReader input, TextWriter output, TextWriter errors)
+                                           Func<string> readAll, TextReader input, TextWriter output, TextWriter errors, string programFolder = "")
     {
         int Fail(string message, int code)
         {
@@ -104,12 +114,16 @@ public static class BoomCli
         if (options.Help) { output.WriteLine(Usage); return Ok; }
         if (options.Version) { output.WriteLine($"Sonic Boom {Version}"); return Ok; }
 
+        if (options.Update) return await ReleaseUpdate.RunFromCommandAsync(home, programFolder, output, errors);
+
         async Task<int> Send(BoomRequest request)
         {
             // A custom home folder means a test setup: never launch the real app there.
             var (reply, error) = await BoomClient.SendAsync(request, home.SocketPath, home.IsCustom ? null : launch);
             if (reply is null) return Fail(error!, Error);
             if (!reply.Ok) return Fail(reply.Error ?? "request failed", Error);
+            // A newer release, announced once per version (the app keeps track); stdout stays clean.
+            if (request.Cmd != "status" && reply.Update is { } latest) errors.WriteLine($"boom: {Updates.Notice(latest, Version)}");
             if (reply.Result == "muted") return Fail("Sonic Boom is muted (boom --unmute)", MutedExit);
             if (reply.Result == "no-voice") return Fail("No voice ID set in Sonic Boom; pick one in the window or pass --tone", Error);
             if (request.Cmd == "status") PrintStatus(reply, output);
@@ -149,19 +163,21 @@ public static class BoomCli
 
     private static void PrintStatus(BoomReply reply, TextWriter output)
     {
+        string Shown(string id, string? engine) =>
+            engine is not null && reply.VoiceNames?.GetValueOrDefault(engine)?.GetValueOrDefault(id) is { } name ? $"{name} ({id})" : id;
         output.WriteLine($"version: {Version}");
+        if (reply.Update is { } latest) output.WriteLine($"update: {latest} available (boom --update)");
         output.WriteLine($"engine: {reply.Engine ?? "?"}");
-        var voice = reply.Voice is { Length: > 0 } id
-            ? Engine.Parse(reply.Engine) is { } kind && kind.DisplayVoice(id) is var name && name != id ? $"{name} ({id})" : id
-            : "(default)";
-        output.WriteLine($"voice:  {voice}");
+        output.WriteLine($"voice:  {(reply.Voice is { Length: > 0 } voice ? Shown(voice, reply.Engine) : "(default)")}");
         output.WriteLine($"muted:  {(reply.Muted == true ? "yes" : "no")}");
         output.WriteLine($"compact: {(reply.Compact == true ? "yes (pinned on top)" : "no")}");
-        foreach (var (engine, source) in reply.Keys ?? [])
+        foreach (var engine in Engine.Clouds.Select(k => k.Id())) output.WriteLine($"{engine} key: {Credentials.Label(reply.Keys?.GetValueOrDefault(engine))}");
+        foreach (var engine in Engine.Clouds.Select(k => k.Id()))
         {
-            var label = source switch { "saved" => "saved in Settings", "shell" => "from an environment variable", _ => "not set" };
-            output.WriteLine($"{engine} key: {label}");
+            var saved = reply.SavedVoices?.GetValueOrDefault(engine) ?? [];
+            output.WriteLine($"{engine} voices: {(saved.Count == 0 ? "(none saved)" : string.Join(", ", saved.Select(v => Shown(v, engine))))}");
         }
+        if (ElevenLabsModel.Parse(reply.ElevenLabsModel) is { } model) output.WriteLine($"elevenlabs model: {model.Label} ({model.Id})");
     }
 
     /// <summary>

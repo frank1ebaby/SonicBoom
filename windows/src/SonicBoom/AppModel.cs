@@ -1,5 +1,6 @@
 // What the window shows and what `boom` asks for (BoomModel in app/SonicBoom.swift). Everything here
-// runs on the window's thread.
+// runs on the window's thread. Keys are in AppModel.Keys.cs, voices in AppModel.Voices.cs and updates
+// in AppModel.Updates.cs.
 
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -8,7 +9,7 @@ using System.Windows.Threading;
 
 namespace SonicBoom;
 
-public sealed class AppModel : INotifyPropertyChanged
+public sealed partial class AppModel : INotifyPropertyChanged
 {
     public const int HistoryLimit = 10;
     public const string SystemDefault = "System default";
@@ -21,8 +22,7 @@ public sealed class AppModel : INotifyPropertyChanged
     private readonly BoomServer server;
     private readonly AppLog log;
     private readonly TaskCompletionSource<bool> ready = new();
-    private readonly HashSet<Guid> keyTests = [];
-    private Dictionary<string, string> savedKeys = [];
+    private IReadOnlyList<SayVoice> installed = [];
 
     public event PropertyChangedEventHandler? PropertyChanged;
     public SettingsStore Store => store;
@@ -40,9 +40,9 @@ public sealed class AppModel : INotifyPropertyChanged
         controller = new SpeechController(new SpeechLog(home.SpeechLogPath))
         {
             MakeSink = () => Sink(24_000, 1),
-            MakeEngine = (kind, voice) => SonicBoom.Engine.Make(kind, voice, Key),
+            MakeEngine = (kind, voice) => SonicBoom.Engine.Make(kind, voice, name => keys.GetValueOrDefault(name)),
             RunSay = windowsVoice.SpeakAsync,
-            FallbackVoice = text => SayVoices.Fallback(text, store.Voice(EngineKind.Say), windowsVoice.Installed),
+            FallbackVoice = text => SayVoices.Fallback(text, store.Voice(EngineKind.Say), installed),
             OnStatus = LineChanged,
         };
         engine = SonicBoom.Engine.Parse(store.Settings.Engine) ?? EngineKind.Say;
@@ -57,12 +57,16 @@ public sealed class AppModel : INotifyPropertyChanged
         }
         if (store.RecoveredFromBadFile)
             SetStatus("settings.json couldn't be read; it was kept as settings.json.bad and defaults are in use.", Tone.Error);
+        cache = Updates.Load(updateCachePath = home.UpdateCachePath);
+        updateFolder = home.UpdateFolder;
         _ = LoadAsync();
+        _ = RunUpdateChecksAsync();
     }
 
     /// <summary>Reads saved keys and installed voices once at launch, off the window's thread.</summary>
     private async Task LoadAsync()
     {
+        shellKeys = Credentials.Variables.Select(n => (Name: n, Value: FromEnvironment(n))).Where(v => v.Value is not null).ToDictionary(v => v.Name, v => v.Value!);
         try { savedKeys = await Task.Run(credentials.Load); }
         catch (Win32Exception error)
         {
@@ -71,12 +75,12 @@ public sealed class AppModel : INotifyPropertyChanged
         }
         try
         {
-            var voices = await Task.Run(() => windowsVoice.Installed);
-            log.Write("voices: " + string.Join(", ", voices.Select(v => $"{v.Name} ({v.Language})")));
-            SayVoiceNames = [SystemDefault, .. voices.Select(v => v.Name)];
+            installed = await Task.Run(() => SayVoices.Sorted(windowsVoice.Installed, PreferredLanguages()));
+            log.Write("voices: " + string.Join(", ", installed.Select(v => $"{v.Name} ({v.Language})")));
         }
         catch (Exception error) { log.Write($"voices: {error}"); }
-        Changed(nameof(SayVoiceNames));
+        voicesLoaded = true;
+        Changed(nameof(SayChoices));
         Changed(nameof(SayVoice));
         KeysChanged();
         if (StatusTone != Tone.Error) SetIdleStatus();
@@ -92,8 +96,7 @@ public sealed class AppModel : INotifyPropertyChanged
     // What the window binds to
 
     public string[] EngineLabels { get; } = SonicBoom.Engine.All.Select(e => e.Label()).ToArray();
-    public string[] SayVoiceNames { get; private set; } = [SystemDefault];
-    public string[] CloudVoiceNames => engine.BuiltInVoices().Values.ToArray();
+    public string[] CloudVoiceNames => VoiceChoices(engine).Select(id => DisplayVoice(id, engine)).ToArray();
 
     private EngineKind engine;
     public EngineKind Engine => engine;
@@ -110,7 +113,9 @@ public sealed class AppModel : INotifyPropertyChanged
             engine = next;
             store.Update(store.Settings with { Engine = next.Id() });
             voice = store.Voice(next);
-            foreach (var name in new[] { nameof(EngineLabel), nameof(IsSay), nameof(IsCloud), nameof(CloudVoiceNames), nameof(CloudVoice), nameof(SayVoice), nameof(NoteText), nameof(NoteWarns) })
+            typedVoice = null;
+            VoiceListChanged();
+            foreach (var name in new[] { nameof(EngineLabel), nameof(IsSay), nameof(IsCloud), nameof(SayChoices), nameof(SayVoice), nameof(VoiceHelp), nameof(NoteText), nameof(NoteWarns) })
                 Changed(name);
         }
     }
@@ -120,21 +125,64 @@ public sealed class AppModel : INotifyPropertyChanged
     {
         voice = value;
         store.SetVoice(engine, value);
+        Changed(nameof(VoiceHelp));
         Changed(nameof(NoteText));
         Changed(nameof(NoteWarns));
     }
 
-    /// <summary>The Voice field for a cloud engine: shows a name; an ID or a name can be typed.</summary>
+    private string? typedVoice;
+    /// <summary>The Voice field for a cloud engine: shows a name; an ID or a name can be typed, and the ID is kept.</summary>
     public string CloudVoice
     {
-        get => engine.DisplayVoice(voice);
-        set { if (IsCloud) SetVoice(engine.ResolveVoice(value ?? "")); }
+        // What's being typed stays as typed ("My " on the way to "My voice").
+        get => typedVoice ?? DisplayVoice(voice, engine);
+        set
+        {
+            if (!IsCloud || swappingVoices) return;
+            typedVoice = value ?? "";
+            SetVoice(ResolveVoice(engine, typedVoice));
+        }
     }
 
-    public string? SayVoice
+    private bool swappingVoices;
+    /// <summary>A new list blanks the Voice field for a moment, which must not count as choosing no voice.</summary>
+    private void VoiceListChanged()
     {
-        get => IsSay && voice.Length > 0 && SayVoiceNames.Contains(voice) ? voice : SystemDefault;
-        set { if (IsSay && value is not null) SetVoice(value == SystemDefault ? "" : value); }
+        swappingVoices = true;
+        Changed(nameof(CloudVoiceNames));
+        swappingVoices = false;
+        Changed(nameof(CloudVoice));
+    }
+
+    /// <summary>One line of the Windows voice menu, under its language.</summary>
+    public sealed record SayChoice(string Id, string Name, string Group) { public override string ToString() => Name; }
+    private static readonly SayChoice SystemDefaultChoice = new("", SystemDefault, "");
+    private bool voicesLoaded;
+    public List<SayChoice> SayChoices
+    {
+        get
+        {
+            var all = new List<SayChoice> { SystemDefaultChoice };
+            // While the list loads, a saved name shows as is.
+            if (IsSay && voice.Length > 0 && installed.All(v => v.Name != voice)) all.Add(new(voice, voicesLoaded ? $"{voice} (not installed)" : voice, ""));
+            all.AddRange(installed.Select(v => new SayChoice(v.Name, v.Name, v.LanguageName)));
+            return all;
+        }
+    }
+    public SayChoice? SayVoice
+    {
+        get => IsSay ? SayChoices.First(c => c.Id == voice) : SystemDefaultChoice;
+        set { if (IsSay && value is not null && value.Id != voice) SetVoice(value.Id); }
+    }
+
+    private static List<string> PreferredLanguages()
+    {
+        try
+        {
+            // "zh-Hans-CN" → "zh-CN", as the voices say it.
+            return Windows.System.UserProfile.GlobalizationPreferences.Languages.Select(l => l.Split('-') is { Length: 3 } p ? $"{p[0]}-{p[2]}" : l).ToList();
+        }
+        catch (Exception) { return [System.Globalization.CultureInfo.CurrentUICulture.Name]; }
     }
 
     public bool Muted
@@ -183,7 +231,7 @@ public sealed class AppModel : INotifyPropertyChanged
 
     private (string Text, bool Warns) Note =>
         Muted ? ("Muted: nothing will be spoken until Mute is turned off.", true)
-        : IsCloud && KeySource == "none" ? ($"No {engine.Label()} key yet: add one in Settings (Ctrl+,). Until then the Windows built-in voice speaks.", true)
+        : IsCloud && Source(engine) == KeySource.None ? ($"No {engine.Label()} key yet: add one in Settings (Ctrl+,). Until then the Windows built-in voice speaks.", true)
         : IsCloud && voice.Length == 0 ? ("Enter a voice ID: pick one from the list or type it.", true)
         : IsTooLong ? ($"Too long: over {SpeechController.MaxCharacters} characters, so a short notice will be read instead.", true)
         : (engine.Note() + (IsSay ? "" : " · falls back to the Windows built-in voice if it fails"), false);
@@ -203,59 +251,6 @@ public sealed class AppModel : INotifyPropertyChanged
     private void SetIdleStatus()
     {
         if (Muted) SetStatus("Muted.", Tone.Muted); else SetStatus("Engine Ready.");
-    }
-
-    // Keys
-
-    /// <summary>A key saved in Settings, or else an environment variable (the Mac reads ~/.zshrc).</summary>
-    private string? Key(string name) => Saved(name) ?? FromEnvironment(name);
-    private string? Saved(string name) => savedKeys.GetValueOrDefault(name) is { Length: > 0 } key ? key : null;
-    private static string? FromEnvironment(string name) =>
-        new[] { Environment.GetEnvironmentVariable(name), Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.User) }
-            .Select(v => v?.Trim()).FirstOrDefault(v => !string.IsNullOrEmpty(v));
-
-    public string KeySource => Saved(SonicBoom.Engine.DeepSeekKey) is not null ? "saved"
-        : FromEnvironment(SonicBoom.Engine.DeepSeekKey) is not null ? "shell" : "none";
-    public bool HasSavedKey => KeySource == "saved";
-    public string KeyText => "Key: " + KeySource switch
-    {
-        "saved" => $"saved in Settings (••••{Saved(SonicBoom.Engine.DeepSeekKey)![^4..]})",
-        "shell" => "from an environment variable",
-        _ => "not set",
-    };
-    public string KeyMessage { get; private set; } = "";
-
-    /// <summary>Saves the DeepSeek key in Credential Manager; null removes it.</summary>
-    public async Task SaveKeyAsync(string? key)
-    {
-        if (key is { Length: < 8 }) { ShowKeyMessage("That doesn't look like a whole key."); return; }
-        try
-        {
-            savedKeys = await Task.Run(() =>
-            {
-                var all = credentials.Load(); // read again, so other keys are kept
-                if (key is null) all.Remove(SonicBoom.Engine.DeepSeekKey); else all[SonicBoom.Engine.DeepSeekKey] = key;
-                credentials.Save(all);
-                return all;
-            });
-            ShowKeyMessage(key is null ? "Removed the saved DeepSeek key." : "Saved to Windows Credential Manager.");
-        }
-        catch (Win32Exception error) { ShowKeyMessage($"Couldn't save: {error.Message}"); }
-        KeysChanged();
-    }
-
-    public void TestKey()
-    {
-        if (KeySource == "none") { ShowKeyMessage("No key yet: save one first."); return; }
-        var (result, id) = Start("This is DeepSeek, ready to speak.", EngineKind.DeepSeek, store.Voice(EngineKind.DeepSeek), false);
-        if (result == "accepted") keyTests.Add(id);
-        ShowKeyMessage(result == "muted" ? "Muted: turn off Mute to test." : "");
-    }
-
-    private void ShowKeyMessage(string text) { KeyMessage = text; Changed(nameof(KeyMessage)); }
-    private void KeysChanged()
-    {
-        foreach (var name in new[] { nameof(KeySource), nameof(HasSavedKey), nameof(KeyText), nameof(NoteText), nameof(NoteWarns) }) Changed(name);
     }
 
     // Speaking
@@ -278,6 +273,7 @@ public sealed class AppModel : INotifyPropertyChanged
     {
         var text = raw.Trim();
         if (text.Length == 0) return ("empty", default);
+        withVoice = withVoice.Trim();
         if (kind != EngineKind.Say && withVoice.Length == 0 && !controller.Muted)
         {
             SetStatus("Enter a voice ID.", Tone.Error);
@@ -292,10 +288,10 @@ public sealed class AppModel : INotifyPropertyChanged
                 return ("empty", id);
         }
         var tooLong = TextCleaner.CharacterCount(TextCleaner.Clean(text)) > SpeechController.MaxCharacters;
-        Lines.Insert(0, new SpokenLine(id, text, kind, withVoice.Length == 0 ? "system voice" : withVoice, fromBoom, tooLong));
+        Lines.Insert(0, new SpokenLine(id, text, kind, () => withVoice.Length == 0 ? "system voice" : DisplayVoice(withVoice, kind), fromBoom, tooLong));
         while (Lines.Count > HistoryLimit) Lines.RemoveAt(Lines.Count - 1);
         LinesChanged();
-        SetStatus(kind != EngineKind.Say && KeySource == "none"
+        SetStatus(kind != EngineKind.Say && Source(kind) == KeySource.None
             ? $"Speaking via the Windows built-in voice: no {kind.Label()} key yet." : $"Speaking via {kind.Label()}.", Tone.Speaking);
         return ("accepted", id);
     }
@@ -306,16 +302,7 @@ public sealed class AppModel : INotifyPropertyChanged
         line.Status = status;
         LinesChanged();
         if (status.State == LineState.Speaking) return;
-        if (keyTests.Remove(id))
-        {
-            ShowKeyMessage(status.State switch
-            {
-                LineState.Spoken => "Test spoken with DeepSeek.",
-                LineState.FellBack => $"Failed: {status.Reason}. The Windows built-in voice read it instead.",
-                LineState.Failed => $"Failed: {status.Reason}.",
-                _ => "The test was interrupted.",
-            });
-        }
+        TestEnded(id, status);
         var newest = Lines[0].Id == id;
         if (status.State == LineState.Failed) SetStatus($"{line.Kind.Label()} failed.", Tone.Error);
         else if (newest && status.State == LineState.FellBack)
@@ -333,6 +320,11 @@ public sealed class AppModel : INotifyPropertyChanged
     private async Task<BoomReply> HandleAsync(BoomRequest request)
     {
         await ready.Task;
+        return Answer(request) with { Update = UpdateForReply(isStatus: request.Cmd == "status") };
+    }
+
+    private BoomReply Answer(BoomRequest request)
+    {
         switch (request.Cmd)
         {
             case "speak":
@@ -349,23 +341,20 @@ public sealed class AppModel : INotifyPropertyChanged
                 return new(true)
                 {
                     Engine = engine.Id(), Voice = voice, Muted = Muted, Compact = Compact,
-                    Keys = new() { [EngineKind.DeepSeek.Id()] = KeySource },
+                    Keys = SonicBoom.Engine.Clouds.ToDictionary(k => k.Id(), k => Source(k).Id()),
+                    SavedVoices = store.Settings.SavedVoices, VoiceNames = SonicBoom.Engine.Clouds.ToDictionary(k => k.Id(), NamedVoices),
+                    ElevenLabsModel = store.Settings.ElevenLabsModel,
                 };
             default:
                 return new(false) { Error = "bad request" };
         }
     }
 
-    /// <summary>"Zira" is enough for "Microsoft Zira".</summary>
-    private string ResolveVoice(EngineKind kind, string typed) => kind != EngineKind.Say ? kind.ResolveVoice(typed)
-        : SayVoiceNames.FirstOrDefault(n => n.Equals(typed.Trim(), StringComparison.OrdinalIgnoreCase)
-                                            || n.Equals("Microsoft " + typed.Trim(), StringComparison.OrdinalIgnoreCase)) ?? typed.Trim();
-
     private void Changed([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new(name));
 }
 
 /// <summary>One message in Recent. Memory only: gone when the app quits.</summary>
-public sealed class SpokenLine(Guid id, string text, EngineKind kind, string voice, bool fromBoom, bool tooLong) : INotifyPropertyChanged
+public sealed class SpokenLine(Guid id, string text, EngineKind kind, Func<string> voice, bool fromBoom, bool tooLong) : INotifyPropertyChanged
 {
     public event PropertyChangedEventHandler? PropertyChanged;
     public Guid Id => id;
@@ -377,10 +366,13 @@ public sealed class SpokenLine(Guid id, string text, EngineKind kind, string voi
     public LineStatus Status
     {
         get => status;
-        set { status = value; PropertyChanged?.Invoke(this, new("")); }
+        set { status = value; Refresh(); }
     }
-    public string Detail => $"{status.Label} · {kind.Label()} · {kind.DisplayVoice(voice)}";
-    public string? Extra => status.Reason ?? (tooLong ? $"Over {SpeechController.MaxCharacters} characters: only a short notice was read." : null);
+    /// <summary>A voice may have been renamed.</summary>
+    public void Refresh() => PropertyChanged?.Invoke(this, new(""));
+    public string Detail => $"{status.Label} · {kind.Label()} · {voice()}";
+    public string? Reason => status.Reason;
+    public string? TooLong => tooLong ? $"Over {SpeechController.MaxCharacters} characters: only “{SpeechController.TooLongNotice}” was read." : null;
     public AppModel.Tone Tone => status.State switch
     {
         LineState.Speaking => AppModel.Tone.Speaking,
@@ -390,5 +382,5 @@ public sealed class SpokenLine(Guid id, string text, EngineKind kind, string voi
         _ => AppModel.Tone.Ready,
     };
     /// <summary>The whole row as one sentence, for screen readers and agents.</summary>
-    public override string ToString() => $"{text}, {Detail}{(Extra is null ? "" : ", " + Extra)}{(fromBoom ? ", boom" : "")}, {Time}";
+    public override string ToString() => $"{text}, {Detail}{(Reason is null ? "" : ", " + Reason)}{(TooLong is null ? "" : ", " + TooLong)}{(fromBoom ? ", boom" : "")}, {Time}";
 }

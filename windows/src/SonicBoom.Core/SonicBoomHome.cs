@@ -3,6 +3,8 @@
 //
 //   settings.json      engine, voices, mute, window position
 //   logs\speech.log    timings only
+//   update.json        what the update check found
+//   update\            an update's installer, only while updating
 //   boom.sock          boom ↔ app socket
 //
 // SONIC_BOOM_HOME overrides the location (tests).
@@ -30,6 +32,8 @@ public sealed class SonicBoomHome
 
     public string SettingsPath => Path.Combine(Root, "settings.json");
     public string SpeechLogPath => Path.Combine(Root, "logs", "speech.log");
+    public string UpdateCachePath => Path.Combine(Root, "update.json");
+    public string UpdateFolder => Path.Combine(Root, "update");
     public string SocketPath => Path.Combine(Root, "boom.sock");
 
     /// <summary>Creates the folder if needed and makes it private to the user.</summary>

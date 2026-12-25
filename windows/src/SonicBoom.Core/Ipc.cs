@@ -30,11 +30,19 @@ public sealed record BoomReply(bool Ok)
     /// <summary>Where each cloud engine's key comes from ("saved", "shell", "none"); never the key.</summary>
     public Dictionary<string, string>? Keys { get; init; }
     public bool? Compact { get; init; }
+    /// <summary>Voice IDs saved in Settings ▸ Voices, per cloud engine.</summary>
+    public Dictionary<string, List<string>>? SavedVoices { get; init; }
+    /// <summary>Voice names per cloud engine, by ID: built-in and saved.</summary>
+    public Dictionary<string, Dictionary<string, string>>? VoiceNames { get; init; }
+    public string? ElevenLabsModel { get; init; }
+    /// <summary>A newer release: always on a status reply, otherwise only once per version.</summary>
+    public string? Update { get; init; }
 
     public string ToJson() => Json.Write(new Dictionary<string, object?>
     {
         ["ok"] = Ok, ["result"] = Result, ["muted"] = Muted, ["engine"] = Engine, ["voice"] = Voice,
         ["error"] = Error, ["keys"] = Keys, ["compact"] = Compact,
+        ["savedVoices"] = SavedVoices, ["voiceNames"] = VoiceNames, ["elevenLabsModel"] = ElevenLabsModel, ["update"] = Update,
     });
 
     /// <summary>Null if it isn't a reply.</summary>
@@ -45,9 +53,15 @@ public sealed record BoomReply(bool Ok)
                 Result = all.GetValueOrDefault("result") as string, Muted = all.GetValueOrDefault("muted") as bool?,
                 Engine = all.GetValueOrDefault("engine") as string, Voice = all.GetValueOrDefault("voice") as string,
                 Error = all.GetValueOrDefault("error") as string, Compact = all.GetValueOrDefault("compact") as bool?,
-                Keys = (all.GetValueOrDefault("keys") as Dictionary<string, object?>)?.ToDictionary(k => k.Key, k => k.Value as string ?? "none"),
+                Keys = Words(all.GetValueOrDefault("keys")),
+                SavedVoices = (all.GetValueOrDefault("savedVoices") as Dictionary<string, object?>)?.ToDictionary(v => v.Key, v => (v.Value as List<object?> ?? []).OfType<string>().ToList()),
+                VoiceNames = (all.GetValueOrDefault("voiceNames") as Dictionary<string, object?>)?.ToDictionary(v => v.Key, v => Words(v.Value) ?? []),
+                ElevenLabsModel = all.GetValueOrDefault("elevenLabsModel") as string, Update = all.GetValueOrDefault("update") as string,
             }
             : null;
+
+    private static Dictionary<string, string>? Words(object? value) =>
+        (value as Dictionary<string, object?>)?.Where(w => w.Value is string).ToDictionary(w => w.Key, w => (string)w.Value!);
 }
 
 public static class BoomSocket

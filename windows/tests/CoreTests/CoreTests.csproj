@@ -5,5 +5,9 @@
     <TargetFrameworks>net10.0;net48</TargetFrameworks>
     <RootNamespace>SonicBoom.Tests</RootNamespace>
   </PropertyGroup>
-  <ItemGroup><Compile Include="../../src/SonicBoom.Core/*.cs" LinkBase="Core" /></ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../src/SonicBoom.Core/*.cs" LinkBase="Core" />
+    <EmbeddedResource Include="$(ReleaseKey)" LogicalName="release-key" />
+    <Reference Include="System.Net.Http" Condition="'$(TargetFramework)' == 'net48'" />
+  </ItemGroup>
 </Project>

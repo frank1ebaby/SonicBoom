@@ -1,21 +1,249 @@
 <Window x:Class="SonicBoom.SettingsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Settings" Width="520" SizeToContent="Height" ResizeMode="NoResize" FontSize="14"
+        xmlns:local="clr-namespace:SonicBoom"
+        Title="Settings" Width="600" Height="720" MinWidth="560" MinHeight="360" FontSize="14"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
-  <!-- The test build's Settings: just the DeepSeek key. The Mac's four tabs come with the full port. -->
-  <StackPanel Margin="20">
-    <TextBlock Text="DeepSeek" FontSize="16" FontWeight="SemiBold" />
-    <TextBlock Text="{Binding KeyText}" Margin="0,4,0,12" />
-    <TextBlock Text="API key" Margin="0,0,0,4" />
-    <PasswordBox x:Name="Key" AutomationProperties.Name="DeepSeek API key" AutomationProperties.AutomationId="DeepSeekKey" />
-    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-      <Button Content="Save" Style="{DynamicResource AccentButtonStyle}" Click="Save" IsDefault="True" />
-      <Button Content="Test" Margin="8,0,0,0" Click="Test" />
-      <Button Content="Remove Saved DeepSeek Key" Margin="8,0,0,0" Click="Remove" IsEnabled="{Binding HasSavedKey}" />
-    </StackPanel>
-    <TextBlock Text="{Binding KeyMessage}" TextWrapping="Wrap" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite" />
-    <TextBlock TextWrapping="Wrap" FontSize="12" Margin="0,12,0,0" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-               Text="Kept in Windows Credential Manager, never in files or logs. You can set the DEEPSEEK_API_KEY environment variable instead, then reopen Sonic Boom. DeepSeek bills you for what it speaks." />
-  </StackPanel>
+  <!-- The same four tabs as app/SettingsWindow.swift. Every control has visible text or a name of its own. -->
+  <Window.Resources>
+    <BooleanToVisibilityConverter x:Key="Shown" />
+    <Style x:Key="Page" TargetType="ScrollViewer">
+      <Setter Property="VerticalScrollBarVisibility" Value="Auto" />
+      <Setter Property="HorizontalScrollBarVisibility" Value="Disabled" />
+      <Setter Property="Focusable" Value="False" />
+    </Style>
+    <Style x:Key="Label" TargetType="TextBlock">
+      <Setter Property="Width" Value="92" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <!-- Hidden while there is nothing to say -->
+    <Style x:Key="Message" TargetType="TextBlock" BasedOn="{StaticResource Quiet}">
+      <Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="Margin" Value="0,8,0,0" />
+      <Setter Property="AutomationProperties.LiveSetting" Value="Polite" />
+      <Style.Triggers>
+        <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed" /></Trigger>
+        <Trigger Property="Text" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed" /></Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="Caution" TargetType="TextBlock" BasedOn="{StaticResource Message}">
+      <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
+    </Style>
+    <Style x:Key="Mono" TargetType="TextBox" BasedOn="{StaticResource Copyable}">
+      <Setter Property="FontFamily" Value="Cascadia Mono, Consolas" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+
+    <DataTemplate DataType="{x:Type local:ProviderSection}">
+      <StackPanel Margin="0,0,0,20">
+        <DockPanel>
+          <TextBlock DockPanel.Dock="Right" Text="{Binding SourceText}" VerticalAlignment="Bottom" Margin="0,0,2,6" AutomationProperties.Name="{Binding SourceName}">
+            <TextBlock.Style>
+              <Style TargetType="TextBlock" BasedOn="{StaticResource Quiet}">
+                <Style.Triggers><DataTrigger Binding="{Binding HasNoKey}" Value="True"><Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" /></DataTrigger></Style.Triggers>
+              </Style>
+            </TextBlock.Style>
+          </TextBlock>
+          <TextBlock Text="{Binding Title}" Style="{StaticResource Title}" />
+        </DockPanel>
+        <Border Style="{StaticResource Card}">
+          <StackPanel>
+            <DockPanel>
+              <TextBlock Text="API key" Style="{StaticResource Label}" />
+              <Grid>
+                <PasswordBox x:Name="Key" PasswordChanged="KeyTyped" KeyDown="KeyEntered" AutomationProperties.Name="{Binding KeyName}"
+                             AutomationProperties.HelpText="{Binding SavedHint}" AutomationProperties.AutomationId="{Binding KeyId}" />
+                <local:Decoration x:Name="KeyHint" Text="{Binding SavedHint}" Margin="11,0,8,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                                  Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+              </Grid>
+            </DockPanel>
+            <DockPanel Margin="0,8,0,0" Visibility="{Binding HasResource, Converter={StaticResource Shown}}">
+              <TextBlock Text="Resource ID" Style="{StaticResource Label}" />
+              <TextBox Style="{StaticResource HintBox}" Tag="{Binding ResourceHint}" Text="{Binding Resource, UpdateSourceTrigger=PropertyChanged}"
+                       ToolTip="Optional. Leave blank for seed-tts-2.0." AutomationProperties.Name="Doubao resource ID" AutomationProperties.AutomationId="DoubaoResource" />
+            </DockPanel>
+            <DockPanel Margin="0,10,0,2" Visibility="{Binding HasModel, Converter={StaticResource Shown}}">
+              <TextBlock Text="Model" Style="{StaticResource Label}" />
+              <StackPanel Orientation="Horizontal">
+                <RadioButton Content="Flash v2.5" IsChecked="{Binding UsesFlash}" AutomationProperties.AutomationId="ModelFlash" />
+                <RadioButton Content="Multilingual v2" IsChecked="{Binding UsesMultilingual}" Margin="24,0,0,0" AutomationProperties.AutomationId="ModelMultilingual" />
+              </StackPanel>
+            </DockPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+              <Button Content="Save" Click="SaveKey" AutomationProperties.Name="{Binding SaveName}" />
+              <ItemsControl ItemsSource="{Binding Tests}" Focusable="False">
+                <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Button Content="{Binding Label}" Margin="8,0,0,0" Click="TestKey" IsEnabled="{Binding CanTest}" ToolTip="{Binding Hint}" AutomationProperties.Name="{Binding Name}" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <Button Content="{Binding RemoveText}" Margin="8,0,0,0" Click="RemoveKey" IsEnabled="{Binding CanRemove}" ToolTip="{Binding RemoveHint}" />
+            </StackPanel>
+            <ItemsControl ItemsSource="{Binding Messages}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock Text="{Binding Text}">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock" BasedOn="{StaticResource Message}">
+                        <Style.Triggers><DataTrigger Binding="{Binding IsError}" Value="True"><Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" /></DataTrigger></Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
+        <TextBlock Text="{Binding Footer}" Style="{StaticResource Footer}" Visibility="{Binding HasFooter, Converter={StaticResource Shown}}" />
+      </StackPanel>
+    </DataTemplate>
+
+    <DataTemplate DataType="{x:Type local:VoiceSection}">
+      <StackPanel Margin="0,0,0,20">
+        <TextBlock Text="{Binding Title}" Style="{StaticResource Title}" />
+        <Border Style="{StaticResource Card}">
+          <StackPanel>
+            <ItemsControl ItemsSource="{Binding BuiltIns}" Focusable="False">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel Margin="0,0,0,10">
+                    <Border DockPanel.Dock="Right" CornerRadius="9" Padding="8,2" VerticalAlignment="Center" Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                            ToolTip="Comes with Sonic Boom and can't be removed.">
+                      <TextBlock Text="Built-in" Style="{StaticResource Quiet}" />
+                    </Border>
+                    <StackPanel>
+                      <TextBlock Text="{Binding Name}" AutomationProperties.Name="{Binding Label}" />
+                      <TextBox Text="{Binding Id, Mode=OneTime}" Style="{StaticResource Mono}" AutomationProperties.Name="{Binding Id}" />
+                    </StackPanel>
+                  </DockPanel>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <!-- Adding comes before the saved voices, and a long list scrolls in place, so this row and
+                 its messages stay on screen however many voices are saved. -->
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Content="{Binding AddText}" Margin="8,0,0,0" Click="AddVoice" IsEnabled="{Binding CanAdd}"
+                      AutomationProperties.Name="{Binding AddName}" AutomationProperties.AutomationId="{Binding AddControl}" />
+              <TextBox DockPanel.Dock="Right" Width="150" Margin="8,0,0,0" Style="{StaticResource HintBox}" Tag="Name (optional)" KeyDown="VoiceEntered"
+                       Text="{Binding NewName, UpdateSourceTrigger=PropertyChanged}" Visibility="{Binding TakesName, Converter={StaticResource Shown}}"
+                       AutomationProperties.Name="{Binding NewNameName}" AutomationProperties.AutomationId="{Binding NewNameControl}" />
+              <TextBox Style="{StaticResource HintBox}" Tag="Paste a voice ID" KeyDown="VoiceEntered" Text="{Binding NewId, UpdateSourceTrigger=PropertyChanged}"
+                       AutomationProperties.Name="{Binding NewIdName}" AutomationProperties.AutomationId="{Binding NewIdControl}" />
+            </DockPanel>
+            <TextBlock Text="{Binding Message}" Style="{StaticResource Caution}" />
+            <ScrollViewer MaxHeight="290" VerticalScrollBarVisibility="Auto" Focusable="False" PreviewMouseWheel="PassOnWheel" AutomationProperties.Name="{Binding SavedName}">
+              <ItemsControl ItemsSource="{Binding Saved}" Focusable="False">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <DockPanel Margin="0,10,0,0">
+                      <Button DockPanel.Dock="Right" Content="Remove" Margin="8,0,0,0" Click="RemoveVoice" AutomationProperties.Name="{Binding RemoveName}" />
+                      <StackPanel>
+                        <TextBox Style="{StaticResource HintBox}" Tag="Add a name" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" MaxWidth="260" MinWidth="260" HorizontalAlignment="Left"
+                                 ToolTip="The name shown instead of the ID in the window, Recent and boom --status." AutomationProperties.Name="{Binding NameName}" />
+                        <TextBox Text="{Binding Id, Mode=OneTime}" Style="{StaticResource Mono}" Margin="0,3,0,0" AutomationProperties.Name="{Binding Id}" />
+                      </StackPanel>
+                    </DockPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </StackPanel>
+        </Border>
+        <TextBlock Text="{Binding Hint}" Style="{StaticResource Caution}" Margin="2,6,2,0" />
+        <TextBlock Text="{Binding Footer}" Style="{StaticResource Footer}" />
+      </StackPanel>
+    </DataTemplate>
+  </Window.Resources>
+
+  <TabControl x:Name="Tabs" SelectionChanged="TabChanged" AutomationProperties.Name="Settings">
+    <TabItem Header="TTS API Providers">
+      <ScrollViewer Style="{StaticResource Page}">
+        <StackPanel Margin="20,16,20,4">
+          <ItemsControl x:Name="Providers" Focusable="False" />
+          <TextBlock Text="Use environment variables" Style="{StaticResource Title}" Margin="2,0,0,2" />
+          <TextBlock Text="Prefer the terminal? Run the lines you need in PowerShell, then reopen Sonic Boom." TextWrapping="Wrap" Margin="2,0,2,8"
+                     Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+          <Border Style="{StaticResource Card}">
+            <TextBox x:Name="VariableLines" Style="{StaticResource Mono}" AutomationProperties.Name="Environment variables" />
+          </Border>
+          <TextBlock Style="{StaticResource Footer}" Margin="2,6,2,16"
+                     Text="DOUBAO_RESOURCE_ID is optional. Keys saved above are used first; they are kept in Windows Credential Manager (item &quot;Sonic Boom&quot;), never in files or logs. Environment variables are stored unencrypted by Windows." />
+        </StackPanel>
+      </ScrollViewer>
+    </TabItem>
+
+    <TabItem Header="Voices">
+      <ScrollViewer Style="{StaticResource Page}">
+        <ItemsControl x:Name="Voices" Focusable="False" Margin="20,16,20,0" />
+      </ScrollViewer>
+    </TabItem>
+
+    <TabItem Header="General">
+      <ScrollViewer Style="{StaticResource Page}">
+        <StackPanel Margin="20,16">
+          <TextBlock Text="boom command" Style="{StaticResource Title}" />
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <DockPanel>
+                <Button DockPanel.Dock="Right" Content="Install" Click="InstallBoom" Margin="12,0,0,0" Visibility="{Binding BoomMissing, Converter={StaticResource Shown}}" AutomationProperties.AutomationId="InstallBoom" />
+                <Button DockPanel.Dock="Right" Content="Remove" Click="RemoveBoom" Margin="12,0,0,0" Visibility="{Binding BoomInstalled, Converter={StaticResource Shown}}"
+                        ToolTip="Takes boom off your PATH. The app stays." AutomationProperties.AutomationId="RemoveBoom" />
+                <TextBox Text="{Binding BoomStatus, Mode=OneWay}" Style="{StaticResource Copyable}" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                         AutomationProperties.Name="boom command status" AutomationProperties.AutomationId="BoomStatus" />
+              </DockPanel>
+              <TextBlock Text="{Binding BoomMessage}" Style="{StaticResource Message}" />
+            </StackPanel>
+          </Border>
+          <TextBlock Style="{StaticResource Footer}"
+                     Text="boom speaks from a terminal and from agents: boom &quot;Done!&quot;. It works in PowerShell, Command Prompt, Git Bash and WSL. Installing it adds its folder to your PATH." />
+        </StackPanel>
+      </ScrollViewer>
+    </TabItem>
+
+    <TabItem Header="Updates">
+      <ScrollViewer Style="{StaticResource Page}">
+        <StackPanel Margin="20,16">
+          <TextBlock Text="Updates" Style="{StaticResource Title}" />
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <CheckBox Content="Check for updates once a day" IsChecked="{Binding UpdatesEnabled}" IsEnabled="{Binding CanChooseUpdates}" HorizontalAlignment="Left" AutomationProperties.AutomationId="DailyCheck" />
+              <DockPanel Margin="0,12,0,0">
+                <Button Content="Check Now" Click="CheckNow" IsEnabled="{Binding CanCheckForUpdates}" AutomationProperties.AutomationId="CheckNow" />
+                <TextBlock Text="{Binding UpdateCheckMessage}" Style="{StaticResource Message}" Margin="12,0,0,0" VerticalAlignment="Center" AutomationProperties.AutomationId="CheckResult" />
+              </DockPanel>
+              <DockPanel Margin="0,8,0,0">
+                <Button Content="Update Now" Click="UpdateNow" Margin="0,0,12,0" IsEnabled="{Binding CanUpdate}" Visibility="{Binding HasUpdate, Converter={StaticResource Shown}}"
+                        ToolTip="Downloads the new version, checks its signature, and restarts Sonic Boom." AutomationProperties.AutomationId="SettingsUpdateNow" />
+                <TextBlock Text="{Binding UpdateText}" Style="{StaticResource Message}" Margin="0" VerticalAlignment="Center" AutomationProperties.AutomationId="UpdateProgress" />
+              </DockPanel>
+              <DockPanel Margin="0,10,0,0">
+                <TextBlock DockPanel.Dock="Right" Text="{x:Static local:AppModel.CurrentVersion}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                <TextBlock Text="Installed version" />
+              </DockPanel>
+              <DockPanel Margin="0,8,0,0">
+                <TextBlock DockPanel.Dock="Right" Text="{Binding LastChecked}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                <TextBlock Text="Last checked" />
+              </DockPanel>
+            </StackPanel>
+          </Border>
+          <TextBlock Text="{Binding UpdatesFooter}" Style="{StaticResource Footer}" />
+
+          <TextBlock Text="Release Notes" Style="{StaticResource Title}" Margin="2,20,0,6" />
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PreviewMouseWheel="PassOnWheel">
+                <StackPanel x:Name="Notes" Margin="0,0,8,0" />
+              </ScrollViewer>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,12,0,0">
+                <Button Content="Refresh" Click="RefreshNotes" IsEnabled="{Binding CanCheckForUpdates}" />
+                <Button Content="Releases" Click="OpenReleases" Margin="8,0,0,0" ToolTip="Opens the Releases page on GitHub." />
+              </StackPanel>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+    </TabItem>
+  </TabControl>
 </Window>

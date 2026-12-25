@@ -25,7 +25,7 @@ internal static class Program
         try
         {
             return BoomCli.RunAsync(args, SonicBoomHome.Current(), LaunchApp, Console.IsInputRedirected, ReadAll,
-                                    Console.In, output, errors).GetAwaiter().GetResult();
+                                    Console.In, output, errors, AppDomain.CurrentDomain.BaseDirectory).GetAwaiter().GetResult();
         }
         finally
         {

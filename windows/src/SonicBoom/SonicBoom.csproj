@@ -17,6 +17,8 @@
     <!-- Describes Windows' own voices and colors to the compiler. Nothing of it is shipped. -->
     <PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="10.0.22621.2428" PrivateAssets="all" />
     <Compile Include="../SonicBoom.Core/*.cs" LinkBase="Core" />
+    <EmbeddedResource Include="$(ReleaseKey)" LogicalName="release-key" />
+    <Reference Include="System.Net.Http" />
     <Using Include="System.IO" />
     <Resource Include="SonicBoom.ico" />
   </ItemGroup>

@@ -32,6 +32,8 @@ public static class Theme
         ("ControlFillColorInputActiveBrush", 0xFFFFFFFF, 0xB31E1E1E),
         ("ControlStrokeColorDefaultBrush", 0x19000000, 0x18FFFFFF),
         ("ControlStrongStrokeColorDefaultBrush", 0x9C000000, 0x9AFFFFFF),
+        ("CardBackgroundFillColorDefaultBrush", 0xB3FFFFFF, 0x0DFFFFFF),
+        ("CardStrokeColorDefaultBrush", 0x0F000000, 0x19000000),
         ("SubtleFillColorSecondaryBrush", 0x09000000, 0x0FFFFFFF),
         ("SubtleFillColorTertiaryBrush", 0x06000000, 0x0AFFFFFF),
         ("DividerStrokeColorDefaultBrush", 0x0F000000, 0x15FFFFFF),

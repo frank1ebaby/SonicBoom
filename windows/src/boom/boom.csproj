@@ -8,5 +8,9 @@
     <ApplicationIcon>../SonicBoom/SonicBoom.ico</ApplicationIcon>
     <Prefer32Bit>false</Prefer32Bit>
   </PropertyGroup>
-  <ItemGroup><Compile Include="../SonicBoom.Core/*.cs" LinkBase="Core" /></ItemGroup>
+  <ItemGroup>
+    <Compile Include="../SonicBoom.Core/*.cs" LinkBase="Core" />
+    <EmbeddedResource Include="$(ReleaseKey)" LogicalName="release-key" />
+    <Reference Include="System.Net.Http" Condition="'$(TargetFramework)' == 'net48'" />
+  </ItemGroup>
 </Project>

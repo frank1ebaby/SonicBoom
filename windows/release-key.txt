@@ -1,0 +1,3 @@
+# The public half of the key that signs Windows releases, as an RSA modulus in hex. Every copy of the
+# app has it built in, and installs only updates signed with the private half, which stays on the
+# maintainer's Mac. windows/scripts/make-release-key.sh fills this in, once.

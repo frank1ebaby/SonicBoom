@@ -7,9 +7,31 @@
        accessibility and screenshots: every control has plain visible text that matches its name. -->
   <Window.Resources>
     <BooleanToVisibilityConverter x:Key="Shown" />
-    <Style x:Key="Quiet" TargetType="TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
-      <Setter Property="FontSize" Value="12" />
+    <CollectionViewSource x:Key="SayVoices" Source="{Binding SayChoices}">
+      <CollectionViewSource.GroupDescriptions><PropertyGroupDescription PropertyName="Group" /></CollectionViewSource.GroupDescriptions>
+    </CollectionViewSource>
+    <!-- What a "?" says. Esc or a click elsewhere closes it. -->
+    <Style x:Key="Explanation" TargetType="Popup">
+      <Setter Property="StaysOpen" Value="False" />
+      <Setter Property="AllowsTransparency" Value="True" />
+      <Setter Property="PopupAnimation" Value="Fade" />
+      <Setter Property="Placement" Value="Top" />
+    </Style>
+    <Style x:Key="ExplanationCard" TargetType="ContentControl">
+      <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+      <Setter Property="AutomationProperties.Name" Value="{Binding Content, RelativeSource={RelativeSource Self}}" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ContentControl">
+            <Border Margin="10" Width="310" Padding="14,12" CornerRadius="8" BorderThickness="1"
+                    Background="{DynamicResource PopupBrush}" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+              <Border.Effect><DropShadowEffect BlurRadius="10" ShadowDepth="3" Direction="270" Opacity="0.22" /></Border.Effect>
+              <TextBlock Text="{TemplateBinding Content}" TextWrapping="Wrap" FontSize="13" />
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
     <Style x:Key="Dot" TargetType="Ellipse">
       <Setter Property="Width" Value="8" />
@@ -29,6 +51,7 @@
       <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
       <RowDefinition x:Name="RecentRow" Height="*" />
+      <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
 
@@ -78,9 +101,25 @@
                     Text="{Binding CloudVoice, UpdateSourceTrigger=PropertyChanged}"
                     Visibility="{Binding IsCloud, Converter={StaticResource Shown}}"
                     AutomationProperties.Name="Voice" AutomationProperties.AutomationId="CloudVoice" />
-          <ComboBox Width="313" ItemsSource="{Binding SayVoiceNames}" SelectedItem="{Binding SayVoice}"
-                    Visibility="{Binding IsSay, Converter={StaticResource Shown}}"
-                    AutomationProperties.Name="Windows voice" AutomationProperties.AutomationId="SayVoice" />
+          <Button x:Name="VoiceHelp" Style="{StaticResource HelpButton}" Click="ShowVoiceHelp" Visibility="{Binding IsCloud, Converter={StaticResource Shown}}"
+                  ToolTip="What a voice ID is, and this provider's default." AutomationProperties.Name="About Voice" AutomationProperties.AutomationId="AboutVoice" />
+          <Popup x:Name="VoicePopup" Style="{StaticResource Explanation}" PlacementTarget="{Binding ElementName=VoiceHelp}" Closed="ExplanationClosed">
+            <ContentControl Style="{StaticResource ExplanationCard}" Content="{Binding VoiceHelp}" PreviewKeyDown="ExplanationKey" AutomationProperties.AutomationId="Explanation" />
+          </Popup>
+          <ComboBox Width="313" ItemsSource="{Binding Source={StaticResource SayVoices}}" SelectedItem="{Binding SayVoice}"
+                    IsSynchronizedWithCurrentItem="False" Visibility="{Binding IsSay, Converter={StaticResource Shown}}"
+                    AutomationProperties.Name="Windows voice" AutomationProperties.AutomationId="SayVoice">
+            <ComboBox.GroupStyle>
+              <GroupStyle>
+                <GroupStyle.HeaderTemplate>
+                  <DataTemplate>
+                    <TextBlock x:Name="Language" Text="{Binding Name}" FontWeight="SemiBold" Style="{StaticResource Quiet}" Margin="15,8,11,2" />
+                    <DataTemplate.Triggers><DataTrigger Binding="{Binding Name}" Value=""><Setter TargetName="Language" Property="Visibility" Value="Collapsed" /></DataTrigger></DataTemplate.Triggers>
+                  </DataTemplate>
+                </GroupStyle.HeaderTemplate>
+              </GroupStyle>
+            </ComboBox.GroupStyle>
+          </ComboBox>
           <CheckBox DockPanel.Dock="Right" Content="Mute" IsChecked="{Binding Muted}" VerticalAlignment="Center"
                     MinWidth="0" AutomationProperties.AutomationId="Mute" />
         </DockPanel>
@@ -147,11 +186,22 @@
                     <TextBlock Text="{Binding Detail}" Style="{StaticResource Quiet}" />
                     <TextBlock Text=" · boom" Style="{StaticResource Quiet}" Visibility="{Binding FromBoom, Converter={StaticResource Shown}}" />
                   </StackPanel>
-                  <TextBlock Text="{Binding Extra}" TextWrapping="Wrap">
+                  <TextBlock Text="{Binding Reason}" TextWrapping="Wrap">
                     <TextBlock.Style>
                       <Style TargetType="TextBlock" BasedOn="{StaticResource Quiet}">
                         <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
-                        <Style.Triggers><DataTrigger Binding="{Binding Extra}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers>
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding Tone}" Value="Error"><Setter Property="Foreground" Value="{DynamicResource SystemFillColorCriticalBrush}" /></DataTrigger>
+                          <DataTrigger Binding="{Binding Reason}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
+                  <TextBlock Text="{Binding TooLong}" TextWrapping="Wrap">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock" BasedOn="{StaticResource Quiet}">
+                        <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}" />
+                        <Style.Triggers><DataTrigger Binding="{Binding TooLong}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers>
                       </Style>
                     </TextBlock.Style>
                   </TextBlock>
@@ -163,13 +213,30 @@
       </DockPanel>
     </Border>
 
+    <!-- A newer release, in the full window only -->
+    <Border x:Name="UpdateRow" Grid.Row="4" Style="{StaticResource Line}" Padding="16,6">
+      <DockPanel>
+        <Button DockPanel.Dock="Right" Content="Skip This Version" FontSize="12" Padding="8,3" Margin="8,0,0,0" Click="SkipUpdate" IsEnabled="{Binding CanUpdate}"
+                ToolTip="Hide this until a newer version comes out. Check for Updates… still offers it." AutomationProperties.AutomationId="SkipUpdate" />
+        <Button DockPanel.Dock="Right" Content="Update Now" FontSize="12" Padding="8,3" Margin="8,0,0,0" Click="UpdateNow" IsEnabled="{Binding CanUpdate}"
+                ToolTip="Downloads the new version, checks its signature, and restarts Sonic Boom." AutomationProperties.AutomationId="UpdateNow" />
+        <Path Data="M 4,0 L 4,8 M 0.5,4.5 L 4,8 L 7.5,4.5" Stroke="{DynamicResource AccentFillColorDefaultBrush}" StrokeThickness="1.5" VerticalAlignment="Center" Margin="0,0,8,0" />
+        <TextBlock Text="{Binding UpdateBarText}" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" AutomationProperties.AutomationId="UpdateBar" />
+      </DockPanel>
+    </Border>
+
     <!-- Status; in the compact layout this is the row under the text box -->
-    <Border x:Name="StatusRow" Grid.Row="4" Style="{StaticResource Line}" Padding="16,8">
+    <Border x:Name="StatusRow" Grid.Row="5" Style="{StaticResource Line}" Padding="16,8">
       <DockPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
           <Button x:Name="SettingsButton" Content="Settings" Margin="8,0,0,0" Click="OpenSettings" AutomationProperties.AutomationId="Settings" />
           <Button x:Name="CompactButton" Content="Compact and Pin" Margin="8,0,0,0" Click="ToggleCompact"
                   ToolTip="Shrink to just the text box, floating above other apps." AutomationProperties.AutomationId="CompactAndPin" />
+          <Button x:Name="CompactHelp" Style="{StaticResource HelpButton}" Click="ShowCompactHelp"
+                  AutomationProperties.Name="About Compact and Pin" AutomationProperties.AutomationId="AboutCompact" />
+          <Popup x:Name="CompactPopup" Style="{StaticResource Explanation}" PlacementTarget="{Binding ElementName=CompactHelp}" Closed="ExplanationClosed">
+            <ContentControl Style="{StaticResource ExplanationCard}" Content="{x:Static local:AppModel.CompactHelp}" PreviewKeyDown="ExplanationKey" AutomationProperties.AutomationId="Explanation" />
+          </Popup>
           <Button x:Name="ExpandButton" Content="Expand" Margin="8,0,0,0" Click="ToggleCompact"
                   ToolTip="Back to the full window, which stops floating above other apps." AutomationProperties.AutomationId="Expand" />
           <Button x:Name="CompactSpeak" Content="Speak" Margin="8,0,0,0" Style="{DynamicResource AccentButtonStyle}" Click="Speak"

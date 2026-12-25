@@ -3,12 +3,16 @@
 ;   %LOCALAPPDATA%\Programs\Sonic Boom\app   the window
 ;   %LOCALAPPDATA%\Programs\Sonic Boom\bin   boom, on this user's PATH
 ;
+;   Setup.exe /S                        silently, as an update does
+;   Setup.exe /S /REOPEN [/BACKGROUND]  and open the app afterwards, whether or not it was replaced
+;
 ; Settings (~\.sonic-boom) and saved keys (Credential Manager) are never touched, also on uninstall.
 
 Unicode true
 !include MUI2.nsh
 !include WinVer.nsh
 !include LogicLib.nsh
+!include FileFunc.nsh
 
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SonicBoom"
 Name "Sonic Boom"
@@ -60,6 +64,33 @@ VIAddVersionKey LegalCopyright "MIT License"
   ${Next}
 !macroend
 
+!macro ReopenIfAsked
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/REOPEN" $R1
+  ${IfNot} ${Errors}
+    ClearErrors
+    ${GetOptions} $R0 "/BACKGROUND" $R1
+    ${If} ${Errors}
+      Exec '"$INSTDIR\app\SonicBoom.exe"'
+    ${Else}
+      Exec '"$INSTDIR\app\SonicBoom.exe" --background'
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; Moves boom's files one by one: a running boom.exe can be renamed, but not the folder it is in, and
+; `boom --update` is itself running then.
+!macro MoveBin FROM TO
+  CreateDirectory "${TO}"
+  ${If} ${FileExists} "${FROM}\boom.exe"
+    Rename "${FROM}\boom.exe" "${TO}\boom.exe"
+  ${EndIf}
+  ${If} ${FileExists} "${FROM}\boom"
+    Rename "${FROM}\boom" "${TO}\boom"
+  ${EndIf}
+!macroend
+
 Function .onInit
   !insertmacro SetFolder
   ${IfNot} ${AtLeastBuild} 22000
@@ -90,27 +121,32 @@ Section
 
   !insertmacro CloseApp
   RMDir /r "$INSTDIR\old"
+  ${If} ${FileExists} "$INSTDIR\old\bin\boom.exe" ; a boom from before the last update, still running
+    GetTempFileName $3 "$INSTDIR\old"
+    Delete $3
+    Rename "$INSTDIR\old\bin\boom.exe" $3
+  ${EndIf}
   CreateDirectory "$INSTDIR\old"
   ClearErrors
   ${If} ${FileExists} "$INSTDIR\app\*.*"
     Rename "$INSTDIR\app" "$INSTDIR\old\app"
   ${EndIf}
-  ${If} ${FileExists} "$INSTDIR\bin\*.*"
-    Rename "$INSTDIR\bin" "$INSTDIR\old\bin"
-  ${EndIf}
+  !insertmacro MoveBin "$INSTDIR\bin" "$INSTDIR\old\bin"
   Rename "$INSTDIR\new\app" "$INSTDIR\app"
-  Rename "$INSTDIR\new\bin" "$INSTDIR\bin"
+  !insertmacro MoveBin "$INSTDIR\new\bin" "$INSTDIR\bin"
   ${If} ${Errors}
     ; Put back whatever was moved aside.
     ${If} ${FileExists} "$INSTDIR\old\app\*.*"
       RMDir /r "$INSTDIR\app"
       Rename "$INSTDIR\old\app" "$INSTDIR\app"
     ${EndIf}
-    ${If} ${FileExists} "$INSTDIR\old\bin\*.*"
-      RMDir /r "$INSTDIR\bin"
-      Rename "$INSTDIR\old\bin" "$INSTDIR\bin"
+    ${If} ${FileExists} "$INSTDIR\old\bin\boom.exe"
+      Delete "$INSTDIR\bin\boom.exe"
+      Delete "$INSTDIR\bin\boom"
+      !insertmacro MoveBin "$INSTDIR\old\bin" "$INSTDIR\bin"
     ${EndIf}
     RMDir /r "$INSTDIR\new"
+    !insertmacro ReopenIfAsked
     MessageBox MB_ICONSTOP "Sonic Boom or boom is still running, so it couldn't be replaced. Close it and try again." /SD IDOK
     SetErrorLevel 2
     Quit
@@ -119,7 +155,12 @@ Section
   RMDir /r "$INSTDIR\old"
 
   ; The app edits PATH itself: NSIS cuts off long values, which could destroy someone's PATH.
-  ExecWait '"$INSTDIR\app\SonicBoom.exe" --add-to-path "$INSTDIR\bin"' $0
+  ; An update leaves boom off PATH if it was removed in Settings; installing by hand puts it back.
+  ${If} ${Silent}
+    ExecWait '"$INSTDIR\app\SonicBoom.exe" --keep-on-path "$INSTDIR\bin"' $0
+  ${Else}
+    ExecWait '"$INSTDIR\app\SonicBoom.exe" --add-to-path "$INSTDIR\bin"' $0
+  ${EndIf}
   ${If} $0 != 0
     DetailPrint "Couldn't add boom to PATH; it is in $INSTDIR\bin."
   ${EndIf}
@@ -137,6 +178,7 @@ Section
   WriteRegDWORD HKCU "${KEY}" NoModify 1
   WriteRegDWORD HKCU "${KEY}" NoRepair 1
   WriteRegDWORD HKCU "${KEY}" EstimatedSize ${KILOBYTES}
+  !insertmacro ReopenIfAsked
 SectionEnd
 
 Section Uninstall
@@ -145,6 +187,7 @@ Section Uninstall
   Delete "$SMPROGRAMS\Sonic Boom.lnk"
   RMDir /r "$INSTDIR\app"
   RMDir /r "$INSTDIR\bin"
+  RMDir /r "$INSTDIR\old"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${KEY}"

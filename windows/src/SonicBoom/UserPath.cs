@@ -15,6 +15,17 @@ public static class UserPath
 
     public static bool Remove(string folder) => Change(entries => entries.RemoveAll(e => IsSame(e, folder)));
 
+    /// <summary>Whether terminals opened from now on find what's in `folder`.</summary>
+    public static bool Contains(string folder)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey("Environment");
+            return key?.GetValue("Path") is string path && path.Split(';').Any(e => IsSame(e, folder));
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or System.IO.IOException or System.Security.SecurityException) { return false; }
+    }
+
     private static bool IsSame(string entry, string folder) =>
         entry.Trim().Trim('"').TrimEnd('\\').Equals(folder.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
 

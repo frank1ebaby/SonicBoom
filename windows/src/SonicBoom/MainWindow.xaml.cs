@@ -1,7 +1,9 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -29,12 +31,16 @@ public partial class MainWindow : Window
         model.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(AppModel.Compact)) ShowLayout(first: false);
+            if (e.PropertyName == nameof(AppModel.ShowsUpdateBar)) ShowUpdateBar();
         };
+        model.Ask = (title, text, buttons) => new MessageWindow(title, text, buttons).AskAsync(this);
+        model.ShowUpdates = () => OpenSettings(SettingsWindow.Tab.Updates);
+        SourceInitialized += (_, _) => AddMenuItem();
         LocationChanged += (_, _) => FrameChanged();
         SizeChanged += (_, _) => FrameChanged();
         Closing += (_, _) => SaveFrame();
         Loaded += (_, _) => { Box.Focus(); PlaceHint(this, EventArgs.Empty); };
-        InputBindings.Add(new KeyBinding(new Command(() => OpenSettings(this, new())), Key.OemComma, ModifierKeys.Control));
+        InputBindings.Add(new KeyBinding(new Command(() => OpenSettings(null)), Key.OemComma, ModifierKeys.Control));
     }
 
     private sealed class Command(Action run) : ICommand
@@ -96,7 +102,51 @@ public partial class MainWindow : Window
     private void StopSpeaking(object sender, RoutedEventArgs e) => model.StopSpeaking();
     private void ClearHistory(object sender, RoutedEventArgs e) => model.ClearHistory();
 
-    private void OpenSettings(object sender, RoutedEventArgs e)
+    private void SkipUpdate(object sender, RoutedEventArgs e) => model.SkipUpdate();
+    private async void UpdateNow(object sender, RoutedEventArgs e) => await model.UpdateNowAsync();
+    private void ShowUpdateBar() => UpdateRow.Visibility = model.ShowsUpdateBar && !model.Compact ? Visibility.Visible : Visibility.Collapsed;
+
+    // The "?" explanations
+
+    private void ShowVoiceHelp(object sender, RoutedEventArgs e) => Explain(VoicePopup);
+    private void ShowCompactHelp(object sender, RoutedEventArgs e) => Explain(CompactPopup);
+    private static void Explain(Popup popup)
+    {
+        popup.IsOpen = true;
+        ((UIElement)popup.Child).Focus(); // so a screen reader reads it, and Esc reaches it
+    }
+    private void ExplanationKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key is not (Key.Escape or Key.Enter or Key.Space)) return;
+        VoicePopup.IsOpen = CompactPopup.IsOpen = false;
+        e.Handled = true;
+    }
+    private void ExplanationClosed(object sender, EventArgs e) => ((UIElement)((Popup)sender).PlacementTarget).Focus();
+
+    // "Check for Updates…" in the title bar's own menu (right-click the title bar, or Alt+Space). On the
+    // Mac it's in the app menu, which Windows doesn't have.
+
+    private const int CheckForUpdatesItem = 0x1010;
+    private void AddMenuItem()
+    {
+        var handle = new WindowInteropHelper(this).Handle;
+        var menu = GetSystemMenu(handle, false);
+        AppendMenu(menu, 0x800 /* MF_SEPARATOR */, 0, null);
+        AppendMenu(menu, 0, CheckForUpdatesItem, "Check for Updates…");
+        HwndSource.FromHwnd(handle)!.AddHook((nint _, int message, nint wide, nint _, ref bool handled) =>
+        {
+            if (message != 0x0112 /* WM_SYSCOMMAND */ || ((int)wide & 0xFFF0) != CheckForUpdatesItem) return IntPtr.Zero;
+            handled = true;
+            Dispatcher.InvokeAsync(model.CheckFromMenuAsync);
+            return IntPtr.Zero;
+        });
+    }
+    [DllImport("user32.dll")] private static extern nint GetSystemMenu(nint window, [MarshalAs(UnmanagedType.Bool)] bool reset);
+    [DllImport("user32.dll", EntryPoint = "AppendMenuW", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)] private static extern bool AppendMenu(nint menu, uint flags, nint id, string? text);
+
+    private void OpenSettings(object sender, RoutedEventArgs e) => OpenSettings(null);
+    private void OpenSettings(SettingsWindow.Tab? tab)
     {
         if (settings is null)
         {
@@ -104,6 +154,7 @@ public partial class MainWindow : Window
             settings.Closed += (_, _) => settings = null;
             settings.Show();
         }
+        if (tab is { } wanted) settings.Open(wanted);
         settings.Activate();
     }
 
@@ -124,7 +175,7 @@ public partial class MainWindow : Window
         var compact = model.Compact;
         if (WindowState != WindowState.Normal) WindowState = WindowState.Normal;
         Visibility Only(bool when) => when ? Visibility.Visible : Visibility.Collapsed;
-        SpeakRow.Visibility = VoiceRow.Visibility = Recent.Visibility = CompactButton.Visibility = SettingsButton.Visibility = Only(!compact);
+        SpeakRow.Visibility = VoiceRow.Visibility = Recent.Visibility = CompactButton.Visibility = CompactHelp.Visibility = SettingsButton.Visibility = Only(!compact);
         ExpandButton.Visibility = CompactSpeak.Visibility = Only(compact);
         // Compact: the text box takes the space Recent has in the full window.
         Grid.SetRow(BoxArea, compact ? 3 : 0);
@@ -133,6 +184,7 @@ public partial class MainWindow : Window
         StatusRow.Padding = compact ? new Thickness(10, 8, 10, 10) : new Thickness(16, 8, 16, 8);
         StatusRow.BorderThickness = new Thickness(0, compact ? 0 : 1, 0, 0);
         (MinWidth, MinHeight) = compact ? (330, 150) : (560, 500);
+        ShowUpdateBar();
         Topmost = compact;
         follow.IsEnabled = compact;
 

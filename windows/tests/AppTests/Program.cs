@@ -2,6 +2,8 @@
 // Compact and Pin across desktops, saved keys, and boom from each Windows shell.
 //
 //   AppTests.exe <install folder> <output folder>
+//   AppTests.exe <install folder> <output folder> --update <folder>   whole updates, from build.sh's
+//                                     old.exe to its 99.0.0; this replaces the installed copy
 //
 // Uses its own Sonic Boom home folder and saved-key item. Audio is written to .wav files, since test
 // machines have no speakers. Nothing is sent to a cloud service.
@@ -48,9 +50,17 @@ var home = Directory.CreateTempSubdirectory("sonic-boom-ui-").FullName;
 var audio = Directory.CreateDirectory(Path.Combine(output, "audio")).FullName;
 var env = new Dictionary<string, string?>
 {
-    ["SONIC_BOOM_HOME"] = home, ["SONIC_BOOM_TEST_AUDIO"] = audio, ["DEEPSEEK_API_KEY"] = null,
+    ["SONIC_BOOM_HOME"] = home, ["SONIC_BOOM_TEST_AUDIO"] = audio,
+    ["DEEPSEEK_API_KEY"] = null, ["DOUBAO_API_KEY"] = null, ["DOUBAO_RESOURCE_ID"] = null, ["ELEVENLABS_API_KEY"] = null,
+    // Releases come from a file, never from GitHub.
+    ["SONIC_BOOM_UPDATE_TEST"] = "1", ["SONIC_BOOM_RELEASES_URL"] = new Uri(Path.Combine(home, "releases.json")).AbsoluteUri,
     ["Path"] = bin + ";" + Environment.GetEnvironmentVariable("Path"),
 };
+File.WriteAllText(Path.Combine(home, "releases.json"), """
+    [{"tag_name":"v99.0.0","body":"A Mac release","assets":[]},
+     {"tag_name":"windows-v0.0.2","body":"### What's New\n\n- **Bold** and `code`, with a [link](https://github.com).\n- A second line.","assets":[]},
+     {"tag_name":"windows-v0.0.1","body":"The first one.","assets":[]}]
+    """);
 Process? running = null;
 AutomationElement window = AutomationElement.RootElement;
 
@@ -101,6 +111,29 @@ void Start(params string[] arguments)
             return Status() == "Status: Engine Ready.";
         }, 40)) throw new InvalidOperationException("the window didn't get ready");
 }
+/// <summary>A window of the app's other than the main one, by title. Windows lists owned ones inside their owner.</summary>
+AutomationElement? Other(string title)
+{
+    var wanted = new AndCondition(new PropertyCondition(AutomationElement.ProcessIdProperty, running!.Id),
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Window), new PropertyCondition(AutomationElement.NameProperty, title));
+    return window.FindFirst(TreeScope.Children, wanted) ?? AutomationElement.RootElement.FindAll(TreeScope.Children, wanted).Cast<AutomationElement>().FirstOrDefault(w => w != window);
+}
+/// <summary>A control in Settings, by automation ID or by name.</summary>
+AutomationElement? Set(string idOrName, double seconds = 5)
+{
+    AutomationElement? found = null;
+    Until(() => (found = Other("Settings")?.FindFirst(TreeScope.Descendants, new OrCondition(
+        new PropertyCondition(AutomationElement.AutomationIdProperty, idOrName), new PropertyCondition(AutomationElement.NameProperty, idOrName)))) is not null, seconds);
+    return found;
+}
+AutomationElement Needed(AutomationElement? found, string name) => found ?? throw new InvalidOperationException($"no control {name} in Settings");
+void Press(string idOrName) => ((InvokePattern)Needed(Set(idOrName), idOrName).GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+void Fill(string idOrName, string text) => ((ValuePattern)Needed(Set(idOrName), idOrName).GetCurrentPattern(ValuePattern.Pattern)).SetValue(text);
+string Filled(string idOrName) => ((ValuePattern)Needed(Set(idOrName), idOrName).GetCurrentPattern(ValuePattern.Pattern)).Current.Value;
+void Tab(string name) => ((SelectionItemPattern)Needed(Set(name), name).GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+/// <summary>Whether a text starting like this is on screen in Settings.</summary>
+bool Says(string start, double seconds = 5) => Until(() => Other("Settings")?.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text))
+    .Cast<AutomationElement>().Any(t => t.Current.Name.StartsWith(start)) == true, seconds);
 void Quit()
 {
     if (running is null) return;
@@ -170,6 +203,115 @@ int Loudest()
     var loudest = 0;
     for (var i = 44; i + 1 < data.Length; i += 2) loudest = Math.Max(loudest, Math.Abs((int)BitConverter.ToInt16(data, i)));
     return loudest;
+}
+
+int Finish()
+{
+    Console.WriteLine(failures == 0 ? $"All {checks} checks passed." : $"{failures} of {checks} checks FAILED.");
+    return failures == 0 ? 0 : 1;
+}
+
+if (args is [_, _, "--update", var updates])
+{
+    try { TestUpdates(Path.GetFullPath(updates)); }
+    catch (Exception error)
+    {
+        Check(false, "the update tests ran to the end", error.ToString());
+        try { Shot("update-error"); } catch (Exception) { }
+    }
+    foreach (var left in Process.GetProcessesByName("SonicBoom")) using (left) { left.CloseMainWindow(); if (!left.WaitForExit(3000)) left.Kill(); }
+    foreach (var log in Directory.GetFiles(home, "app.log", SearchOption.AllDirectories)) Console.WriteLine(File.ReadAllText(log));
+    return Finish();
+}
+
+void TestUpdates(string folder)
+{
+    var boom = Path.Combine(bin, "boom.exe");
+    string Installed() => Run(boom, ["--version"]).Out.Trim();
+    string UserPath() => Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User) ?? "";
+    void Offer(string setup)
+    {
+        string Asset(string file, string name) => $$"""{"name":"{{name}}","browser_download_url":"{{new Uri(file).AbsoluteUri}}","size":{{new FileInfo(file).Length}}}""";
+        File.WriteAllText(Path.Combine(home, "releases.json"), $$"""
+            [{"tag_name":"windows-v99.0.0","body":"### What's New\n\n- Everything.","assets":[
+              {{Asset(setup, "Sonic-Boom-Setup-99.0.0.exe")}}, {{Asset(Path.Combine(folder, "Sonic-Boom-Setup-99.0.0.sig"), "Sonic-Boom-Setup-99.0.0.sig")}}]}]
+            """);
+    }
+    void InstallOld()
+    {
+        using var setup = Launch(Path.Combine(folder, "old.exe"), ["/S"], false);
+        if (!setup.WaitForExit(60_000) || setup.ExitCode != 0) throw new InvalidOperationException("old.exe didn't install");
+    }
+    bool Reopened(int before)
+    {
+        if (!Until(() => Process.GetProcessesByName("SonicBoom").Any(p => p.Id != before), 40)) return false;
+        running = Process.GetProcessesByName("SonicBoom").First(p => p.Id != before);
+        return true;
+    }
+    var good = Path.Combine(folder, "Sonic-Boom-Setup-99.0.0.exe");
+    var tampered = Path.Combine(home, "tampered.exe");
+    var bytes = File.ReadAllBytes(good);
+    bytes[^1] ^= 1;
+    File.WriteAllBytes(tampered, bytes);
+
+    Console.WriteLine("• Update with boom");
+    InstallOld();
+    var old = Installed();
+    Note($"updating from {old}");
+    Offer(tampered);
+    var refused = Run(boom, ["--update"]);
+    Check(refused.Code == 1 && refused.Out.Contains("doesn't match its signature") && Installed() == old, "a changed download is refused", refused.Out);
+    Offer(good);
+    Start();
+    var id = running!.Id;
+    var update = Run(boom, ["--update"]);
+    Check(update.Code == 0 && update.Out.Contains("Updated to 99.0.0."), "boom --update", $"{update.Code} {update.Out}");
+    Check(Installed().Contains("99.0.0"), "the new version is installed", Installed());
+    Check(Reopened(id) && Until(() => Run(boom, ["--status"]).Out.Contains("version: 99.0.0")), "the app is open again");
+    Check(!Directory.Exists(Path.Combine(home, "update")), "the download is cleaned up");
+    var again = Run(boom, ["--update"]);
+    Check(again.Code == 0 && again.Out.Contains("is up to date"), "nothing more to update", again.Out);
+
+    Console.WriteLine("• Update in the window");
+    Quit();
+    InstallOld();
+    Check(Installed() == old, "the older version is back", Installed());
+    Start();
+    Check(Find("UpdateNow") is null, "no update bar before a check");
+    Click("Settings");
+    Tab("Updates");
+    Check(Says("Sonic Boom 99.0.0 is available."), "opening Updates checks for one");
+    Check(Until(() => Find("UpdateNow") is not null), "the window offers it");
+    var first = Run(boom, ["Tell me once"]);
+    Check(first.Out.Contains("99.0.0 is available") && !Run(boom, ["And not again"]).Out.Contains("99.0.0"), "boom mentions it once", first.Out);
+    Check(Run(boom, ["--status"]).Out.Contains("update: 99.0.0 available"), "boom --status always does");
+    if (onGitHub) ClearDesktop();
+    Shot("u1-available");
+    Click("SkipUpdate");
+    Check(Until(() => Find("UpdateNow") is null), "Skip This Version hides the bar");
+    Press("CheckNow");
+    Check(Until(() => Find("UpdateNow") is not null), "Check Now brings it back");
+    id = running!.Id;
+    // Removed in Settings: an update must not put boom back on PATH.
+    Tab("General");
+    Press("RemoveBoom");
+    Check(Until(() => !UserPath().Contains(bin)), "Remove takes boom off PATH", UserPath());
+    Click("UpdateNow");
+    Check(Reopened(id), "the app restarts itself");
+    Check(Installed().Contains("99.0.0"), "the new version is installed", Installed());
+    Check(!UserPath().Contains(bin), "boom stays off PATH", UserPath());
+    AutomationElement? main = null;
+    Check(Until(() => (main = AutomationElement.RootElement.FindFirst(TreeScope.Children, new AndCondition(
+        new PropertyCondition(AutomationElement.ProcessIdProperty, running!.Id), new PropertyCondition(AutomationElement.NameProperty, "Sonic Boom")))) is not null, 20), "its window is open");
+    window = main!;
+    Check(Until(() => Find("UpdateNow") is null && Status() == "Status: Engine Ready."), "and no longer offers the update");
+    Click("Settings");
+    Tab("General");
+    Press("InstallBoom");
+    Check(Until(() => UserPath().Split(';').Count(e => e == bin) == 1), "Install puts boom back on PATH", UserPath());
+    Tab("Updates");
+    Check(Says("Updated to 99.0.0."), "Settings says it was updated");
+    Shot("u2-updated");
 }
 
 try
@@ -279,12 +421,77 @@ try
     ((ExpandCollapsePattern)Need("Engine").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
     Check(Until(() => Run(boom, ["--status"]).Out.Contains("engine: say")), "and back to the Windows voice");
 
-    Console.WriteLine("• Saved keys");
+    Console.WriteLine("• Explanations");
+    foreach (var (button, start, shot) in new[] { ("AboutVoice", "The voice ElevenLabs speaks with.", "9-about-voice"), ("AboutCompact", "Compact and Pin shrinks", "10-about-compact") })
+    {
+        if (button == "AboutVoice") { Pick(Option("Engine", "ElevenLabs")!); ((ExpandCollapsePattern)Need("Engine").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse(); }
+        Click(button);
+        // The explanation is in a small window of its own, which has the keyboard.
+        Check(Until(() => AutomationElement.FocusedElement.Current is { AutomationId: "Explanation" } at && at.Name.StartsWith(start)), $"{button} explains", AutomationElement.FocusedElement.Current.Name);
+        Shot(shot);
+        Input.Press(0x1B);
+        Check(Until(() => AutomationElement.FocusedElement.Current.AutomationId == button), "Esc closes it", AutomationElement.FocusedElement.Current.Name);
+    }
+    Pick(Option("Engine", "Windows built-in voice")!);
+    ((ExpandCollapsePattern)Need("Engine").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
+    ((ExpandCollapsePattern)Need("SayVoice").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
+    Shot("11-windows-voices");
+    ((ExpandCollapsePattern)Need("SayVoice").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
+    var typedVoice = Run(boom, ["--tts", "say", "--voice", "zira", "A named voice"]);
+    Check(typedVoice.Code == 0 && Until(() => Recent().FirstOrDefault()?.StartsWith("A named voice, spoken") == true, 20), "a Windows voice by its short name", string.Join(" | ", Recent()));
+
+    Console.WriteLine("• Voices in Settings");
     Click("Settings");
-    AutomationElement? key = null;
-    Until(() => (key = AutomationElement.RootElement.FindFirst(TreeScope.Descendants, new AndCondition(
-        new PropertyCondition(AutomationElement.ProcessIdProperty, running!.Id), new PropertyCondition(AutomationElement.AutomationIdProperty, "DeepSeekKey")))) is not null);
-    ((ValuePattern)key!.GetCurrentPattern(ValuePattern.Pattern)).SetValue("not-a-real-key-1234");
+    Check(Set("DeepSeekKey") is not null && Set("DoubaoKey") is not null && Set("ElevenLabsKey") is not null, "a key box for every provider");
+    Check(Set("Test DeepSeek")!.Current.IsEnabled == false, "Test waits for a key");
+    Press("Save DeepSeek keys");
+    Check(Says("Enter the DeepSeek API key."), "an empty key isn't saved");
+    Tab("Voices");
+    Fill("NewDeepSeekVoice", "my-voice-1");
+    Fill("NewDeepSeekName", "Morning");
+    Press("AddDeepSeekVoice");
+    Check(Until(() => Run(boom, ["--status"]).Out.Contains("deepseek voices: Morning (my-voice-1)")), "adding a named voice", Run(boom, ["--status"]).Out);
+    Check(Until(() => Filled("NewDeepSeekVoice") == ""), "the boxes are cleared");
+    Fill("NewDeepSeekVoice", "my-voice-2");
+    Fill("NewDeepSeekName", "morning");
+    Press("AddDeepSeekVoice");
+    Check(Says("Another DeepSeek voice is already called morning."), "two voices can't share a name");
+    Shot("12-voices");
+    Fill("Name for my-voice-1", "Evening");
+    Check(Until(() => Run(boom, ["--status"]).Out.Contains("Evening (my-voice-1)")), "renaming a voice", Run(boom, ["--status"]).Out);
+    Fill("NewElevenLabsVoice", "abc123");
+    Press("AddElevenLabsVoice");
+    Check(Says("Saved without checking it with ElevenLabs."), "an ElevenLabs voice without a key says it's unchecked");
+    Pick(Option("Engine", "DeepSeek")!);
+    ((ExpandCollapsePattern)Need("Engine").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
+    Check(Option("CloudVoice", "Evening") is { } evening && Pick(evening) && Until(() => Run(boom, ["--status"]).Out.Contains("voice:  Evening (my-voice-1)")), "the window offers it by name", Run(boom, ["--status"]).Out);
+    ((ExpandCollapsePattern)Need("CloudVoice").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
+    Fill("Name for my-voice-1", "Night");
+    Check(Until(() => ((ValuePattern)Need("CloudVoice").GetCurrentPattern(ValuePattern.Pattern)).Current.Value == "Night")
+          && Run(boom, ["--status"]).Out.Contains("voice:  Night (my-voice-1)"), "a new name shows in the window, and the voice stays chosen", Run(boom, ["--status"]).Out);
+    Press("Remove Night from DeepSeek voices");
+    Check(Until(() => Run(boom, ["--status"]).Out.Contains("deepseek voices: (none saved)")), "removing a voice", Run(boom, ["--status"]).Out);
+    Pick(Option("Engine", "Windows built-in voice")!);
+    ((ExpandCollapsePattern)Need("Engine").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
+    Tab("General");
+    Check(Set("BoomStatus") is { } where && ((ValuePattern)where.GetCurrentPattern(ValuePattern.Pattern)).Current.Value.StartsWith("Installed at "), "General says where boom is");
+    Shot("13-general");
+    Tab("Updates");
+    Check(Says("0.0.2") && Says("Showing the last 2 releases"), "release notes, without the Mac's");
+    Check(Says("Sonic Boom ") && Find("UpdateNow") is null, "older releases aren't offered");
+    Shot("14-updates");
+
+    Console.WriteLine("• Saved keys");
+    Tab("TTS API Providers");
+    ((SelectionItemPattern)Set("ModelMultilingual")!.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+    Check(Until(() => Run(boom, ["--status"]).Out.Contains("elevenlabs model: Multilingual v2")), "the ElevenLabs model", Run(boom, ["--status"]).Out);
+    Fill("DoubaoKey", "not-a-real-key-5678");
+    Press("Save Doubao keys");
+    Check(Until(() => Run(boom, ["--status"]).Out is var both && both.Contains("doubao key: saved in Settings") && both.Contains("cloud key: saved in Settings")), "one Doubao key serves both engines", Run(boom, ["--status"]).Out);
+    Press("Remove Saved Doubao Key");
+    Check(Until(() => Run(boom, ["--status"]).Out.Contains("doubao key: not set")), "removing a key", Run(boom, ["--status"]).Out);
+    var key = Needed(Set("DeepSeekKey"), "DeepSeekKey");
+    ((ValuePattern)key.GetCurrentPattern(ValuePattern.Pattern)).SetValue("not-a-real-key-1234");
     key.SetFocus();
     Input.Press(0x0D);
     Check(Until(() => Run(boom, ["--status"]).Out.Contains("deepseek key: saved in Settings")), "a key is saved", Run(boom, ["--status"]).Out);
@@ -353,10 +560,10 @@ finally
     {
         try { File.Copy(log, Path.Combine(output, Path.GetFileName(log)), true); } catch (IOException) { }
     }
+    foreach (var line in File.Exists(Path.Combine(output, "app.log")) ? File.ReadLines(Path.Combine(output, "app.log")).Reverse().Take(60).Reverse() : []) Console.WriteLine("  app  " + line);
     var crashes = File.Exists(Path.Combine(output, "app.log")) ? File.ReadLines(Path.Combine(output, "app.log")).Where(l => l.Contains("unhandled") || l.Contains("fatal")).ToArray() : [];
     Check(crashes.Length == 0, "no unexpected errors in the app", string.Join(" ", crashes));
     foreach (var left in Process.GetProcessesByName("SonicBoom")) using (left) { left.CloseMainWindow(); if (!left.WaitForExit(3000)) left.Kill(); }
     Run("cmdkey.exe", [$"/delete:Sonic Boom ({home})"]);
 }
-Console.WriteLine(failures == 0 ? $"All {checks} checks passed." : $"{failures} of {checks} checks FAILED.");
-return failures == 0 ? 0 : 1;
+return Finish();

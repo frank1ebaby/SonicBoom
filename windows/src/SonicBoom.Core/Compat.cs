@@ -14,6 +14,21 @@ namespace SonicBoom
 
     internal static class Files
     {
+        /// <summary>
+        /// Saves by writing a temporary file beside the real one, then renaming it. A disk that's full or
+        /// not writable never stops the app.
+        /// </summary>
+        public static void WriteOver(string path, string text)
+        {
+            try
+            {
+                SonicBoomHome.EnsurePrivateFolder(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path + ".tmp", text);
+                MoveOver(path + ".tmp", path);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+
         /// <summary>Moves a file, taking the place of one already there.</summary>
         public static void MoveOver(string from, string to)
         {

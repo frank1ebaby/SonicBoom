@@ -1,6 +1,6 @@
-// Silent tests for the shared core, ported from tests/EngineTests.swift: text cleaning, the DeepSeek
-// engine against a local mock server, the speech controller, settings, the boom ↔ app socket and the
-// command's options. Nothing reaches a real service or the speakers.
+// Silent tests for the shared core, ported from tests/EngineTests.swift: text cleaning, the cloud
+// engines against a local mock server, the speech controller, keys, settings, voices, updates, the
+// boom ↔ app socket and the command's options. Nothing reaches a real service or the speakers.
 //
 // Run: dotnet run --project windows/tests/CoreTests
 
@@ -125,6 +125,299 @@ using (var server = new MockServer())
     Check(refused == "connection failed (HTTP 401)", $"a refused key says so ({refused})");
     var family = string.Concat(Enumerable.Repeat("👨‍👩‍👧", 81));
     Check(DeepSeekEngine.TextMessages(family).Count == 2, "chunks never split an emoji");
+}
+
+Section("Doubao frames");
+Check(Volc.Request(Volc.StartConnection).SequenceEqual(new byte[] { 0x11, 0x14, 0x10, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0x7B, 0x7D }), "StartConnection bytes");
+Check(Volc.Request(Volc.StartSession, "ab").SequenceEqual(new byte[] { 0x11, 0x14, 0x10, 0, 0, 0, 0, 100, 0, 0, 0, 2, 0x61, 0x62, 0, 0, 0, 2, 0x7B, 0x7D }), "StartSession bytes");
+{
+    var audio = Volc.Encode(new(Volc.AudioOnlyServer, Volc.Response, "s1") { Payload = [1, 2, 3] });
+    Check(Volc.Decode(audio) is { Type: Volc.AudioOnlyServer, Event: 352, Session: "s1" } frame && frame.Payload.SequenceEqual(new byte[] { 1, 2, 3 }), "audio frame round trip");
+    Check(Volc.Decode(Volc.Encode(new(Volc.FullServerResponse, Volc.ConnectionStarted) { Connection = "conn-1" })) is { Connection: "conn-1", Session: null }, "connection id read, no session id");
+    Check(Volc.Decode([0x11, 0xF0, 0x10, 0, 0, 0, 0x0B, 0xB8, 0, 0, 0, 2, 0x7B, 0x7D]) is { Type: Volc.Error, ErrorCode: 3000 }, "error frame code");
+    foreach (var (bad, name) in new (byte[], string)[] { (audio.Take(audio.Length - 2).ToArray(), "truncated"), ([.. audio, 0], "trailing bytes"), ([0x11], "tiny"),
+                 ([0x11, 0x14, 0x10, 0, 0, 0, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF], "huge length"), ([0x11, 0x14, 0x11, 0, 0, 0, 0, 1, 0, 0, 0, 0], "compressed") })
+        try { Volc.Decode(bad); Check(false, $"{name} frame rejected"); } catch (SpeechException) { Check(true, ""); }
+}
+
+async Task<string> Failure(IPcmEngine engine)
+{
+    try { await engine.SynthesizeAsync("x", _ => { }, default); return "no error"; } catch (SpeechException e) { return e.Message; }
+}
+async Task<bool> CancelsPromptly(IPcmEngine engine)
+{
+    using var stop = new CancellationTokenSource(200);
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    try { await engine.SynthesizeAsync("x", _ => { }, stop.Token); return false; } catch (OperationCanceledException) { return clock.Elapsed.TotalSeconds < 3; }
+}
+
+Section("Doubao (legacy) engine against a mock server");
+using (var server = new MockServer())
+{
+    var requests = new ConcurrentQueue<Volc.Frame>();
+    byte[] From(int name, string? session, byte[]? audio = null) => Volc.Encode(new(audio is null ? Volc.FullServerResponse : Volc.AudioOnlyServer, name, session)
+        { Connection = "conn-1", Payload = audio ?? [(byte)'{', (byte)'}'] });
+    var chunks = new[] { new byte[] { 7, 7, 7 }, new byte[] { 8, 8, 8, 8, 8 } };
+    object[] Answer(byte[] data)
+    {
+        var frame = Volc.Decode(data);
+        requests.Enqueue(frame);
+        return frame.Event switch
+        {
+            Volc.StartConnection => [From(Volc.ConnectionStarted, null)],
+            Volc.StartSession => [From(Volc.SessionStarted, frame.Session)],
+            Volc.FinishSession => [From(Volc.SentenceStart, frame.Session), .. chunks.Select(c => From(Volc.Response, frame.Session, c)), From(Volc.SessionFinished, frame.Session)],
+            _ => [],
+        };
+    }
+    server.ReplyBytes = Answer;
+    var engine = new DoubaoEngine(server.Url, "API", "seed-tts-2.0", "voice_x");
+    var audio = new List<string>();
+    await engine.SynthesizeAsync("你好 world", chunk => audio.Add(string.Join(",", chunk)), default);
+    Check(audio.SequenceEqual(["7,7,7", "8,8,8,8,8"]), "audio chunks delivered in order");
+    for (var i = 0; i < 100 && requests.Count < 5; i++) await Task.Delay(20);
+    Check(requests.Select(r => r.Event!.Value).SequenceEqual([1, 100, 200, 102, 2]), $"event sequence ({string.Join(" ", requests.Select(r => r.Event))})");
+    var bodies = requests.Select(r => Encoding.UTF8.GetString(r.Payload)).ToList();
+    Check(bodies[1] == """{"event":100,"req_params":{"speaker":"voice_x","audio_params":{"format":"pcm","sample_rate":24000}}}""", $"asks for PCM and the voice ({bodies[1]})");
+    Check(bodies[2].Contains("你好 world"), "text sent in TaskRequest");
+    Check(server.Headers["x-api-key"] == "API" && server.Headers["x-api-resource-id"] == "seed-tts-2.0" && !server.Headers.Keys.Any(k => k.StartsWith("x-api-app") || k.StartsWith("x-api-access")), "only the API key and resource ID are sent");
+    server.ReplyBytes = _ => [new byte[] { 0x11, 0xF0, 0x10, 0, 0, 0, 0x0B, 0xB8, 0, 0, 0, 2, 0x7B, 0x7D }];
+    Check(await Failure(engine) == "server error code 3000", "error code reported");
+    server.ReplyBytes = _ => [new byte[] { 0x11, 0xF0, 0x10, 0, 0x03, 0x47, 0x3B, 0xC0, 0, 0, 0, 2, 0x7B, 0x7D }];
+    Check((await Failure(engine)).StartsWith("code 55000000. The voice ID may not be one Doubao (legacy) can use"), "55000000 explained");
+    chunks = [];
+    server.ReplyBytes = Answer;
+    Check(await Failure(engine) == "no audio returned", "no audio reported");
+    server.ReplyBytes = _ => [];
+    Check(await CancelsPromptly(engine), "cancel is prompt");
+    server.Refuse = true;
+    Check(await Failure(engine) == "server error HTTP 401: check the Doubao API key" && DoubaoEngine.HandshakeError(403).Message.Contains("resource ID"), "refused handshakes explained");
+    var dead = await Failure(new DoubaoEngine(new("ws://127.0.0.1:1/x"), "k", "r", "v"));
+    Check(dead.StartsWith("connection failed") && !dead.Contains("127.0.0.1"), $"nothing listening: no address in the message ({dead})");
+    Check(await Failure(new DoubaoEngine(server.Url, "bad\nkey", "r", "v")) == "invalid API key", "a key with a line break is refused, not sent");
+}
+
+Section("Doubao (3.0) engine against a mock server");
+using (var server = new MockServer())
+{
+    string Audio(params byte[] bytes) => $$"""{"event":"audio","audio":"{{Convert.ToBase64String(bytes)}}"}""";
+    const string closed = """{"event":"final","is_final":true,"reason":"TTS_STREAM_FINAL_REASON_CLOSED"}""", ready = """{"event":"ready","session_id":"s1"}""";
+    void Script(string? onInit, params string[] onClose) => server.Reply = text =>
+        text.Contains("\"event\":\"init\"") ? onInit is null ? [] : [onInit] : text.Contains("\"event\":\"close\"") ? onClose : [];
+    Script(ready, Audio(1, 2, 3, 4), """{"event":"alignment","text":"x","words":[]}""", Audio(5, 6), closed);
+    var url = new Uri(server.Url, "/api/v3/text-to-speech");
+    var engine = new Doubao3Engine(url, "SECRET", "my voice/v3");
+    var audio = new List<int>();
+    await engine.SynthesizeAsync("Hello [laughs] there", chunk => audio.Add(chunk.Length), default);
+    Check(audio.SequenceEqual([4, 2]), "base64 PCM decoded in order, alignment ignored");
+    Check(server.Received.SequenceEqual([
+        """{"event":"init","model_id":"doubao-seed-tts-3.0","enable_inline_tag":false,"output_format":{"format":"pcm","sample_rate":24000}}""",
+        """{"event":"text","content":"Hello [laughs] there"}""", """{"event":"close"}"""]), $"init, text, close ({string.Join(" ", server.Received)})");
+    Check(server.Headers["x-api-key"] == "SECRET" && !engine.RequestUri.AbsoluteUri.Contains("SECRET"), "key in the header, not the address");
+    Check(server.RawPath == "/api/v3/text-to-speech/my%20voice%2Fv3/streaming-input", $"voice encoded as one path segment ({server.RawPath})");
+    foreach (var (code, expected) in new[] { ("voice_not_found", "voice_not_found. " + Doubao3Engine.VoiceHint), ("forbidden", "forbidden. " + Doubao3Engine.VoiceHint),
+                 ("insufficient_credits", "server error insufficient_credits"), ("made_up", "server error unknown") })
+    {
+        Script($$$"""{"event":"error","error":{"type":"x","code":"{{{code}}}","message":"echo SECRET"}}""");
+        Check(await Failure(engine) == expected, $"{code} → {expected}");
+    }
+    Script(ready, closed);
+    Check(await Failure(engine) == "no audio returned", "no audio");
+    Script(ready, """{"event":"audio","audio":"%%%"}""");
+    Check(await Failure(engine) == "protocol error: bad audio chunk", "bad audio chunk");
+    Script(null);
+    Check(await CancelsPromptly(engine), "cancel is prompt");
+    Check(Doubao3Engine.HandshakeError(403).Message.Contains("enable it in the Volcengine console") && Doubao3Engine.HandshakeError(404).Message.Contains("Doubao (legacy)")
+          && Doubao3Engine.HandshakeError(500).Message == "server error HTTP 500", "handshake statuses explained");
+    Check(await Failure(new Doubao3Engine(url, "k", "")) == "invalid voice ID", "blank voice refused");
+}
+
+Section("ElevenLabs engine against a mock server");
+using (var server = new MockServer())
+{
+    string Audio(params byte[] bytes) => $$"""{"audio":"{{Convert.ToBase64String(bytes)}}","normalizedAlignment":{"chars":["x"]} }""";
+    void Script(string? onOpen, params string[] onEnd) => server.Reply = text => text == """{"text":" "}""" ? onOpen is null ? [] : [onOpen] : text == """{"text":""}""" ? onEnd : [];
+    Script(null, Audio(1, 2, 3, 4), Audio(5, 6), """{"audio":null,"isFinal":true}""");
+    var url = new Uri(server.Url, "/v1/text-to-speech");
+    var engine = new ElevenLabsEngine(url, "SECRET", "my voice/x", ElevenLabsModel.Multilingual);
+    var audio = new List<int>();
+    await engine.SynthesizeAsync("Hello there", chunk => audio.Add(chunk.Length), default);
+    Check(audio.SequenceEqual([4, 2]), "base64 PCM decoded in order, final ends it");
+    Check(server.Received.SequenceEqual(["""{"text":" "}""", """{"text":"Hello there ","flush":true}""", """{"text":""}"""]), $"open, the text flushed, end ({string.Join(" ", server.Received)})");
+    Check(server.Headers["xi-api-key"] == "SECRET" && server.RawPath == "/v1/text-to-speech/my%20voice%2Fx/stream-input"
+          && server.Query == "?model_id=eleven_multilingual_v2&output_format=pcm_24000", $"key, voice, model and format ({server.RawPath}{server.Query})");
+    foreach (var (body, expected) in new[]
+             {
+                 ("""{"message":"Invalid API key SECRET","error":"invalid_api_key","code":1008}""", "server error check the ElevenLabs API key"),
+                 ("""{"message":"This request exceeds your quota","error":"quota_exceeded"}""", "server error ElevenLabs quota used up for this month"),
+                 ("""{"message":"A voice with voice_id x was not found","error":"voice_not_found"}""", "voice not available. " + ElevenLabsEngine.VoiceHint),
+                 ("""{"message":"something SECRET went wrong"}""", "server error ElevenLabs refused the request"),
+             })
+    {
+        Script(body);
+        Check(await Failure(engine) == expected, expected);
+    }
+    Check(ElevenLabsEngine.Classify("Model eleven_v3 is not supported")!.Message.Contains("model") && ElevenLabsEngine.Classify("Unusual activity") is null, "classify");
+    Check(ElevenLabsEngine.HandshakeError(404).Message.StartsWith("HTTP 404. Check the voice ID"), "handshake statuses");
+    Script(null, """{"isFinal":true}""");
+    Check(await Failure(engine) == "no audio returned", "no audio");
+    Script(null);
+    Check(await CancelsPromptly(engine), "cancel is prompt");
+
+    ElevenLabsVoices.Problem? Asked(int code, string body) => ElevenLabsVoices.Read(code, body).Problem;
+    Check(ElevenLabsVoices.Read(200, """{"voice_id":"x","name":"  Bella  "}""").Name == "Bella" && ElevenLabsVoices.Read(200, """{"name":""}""") is { Name: null, Problem: null }, "voice lookup: the name, trimmed");
+    Check(Asked(401, """{"detail":{"status":"missing_permissions"}}""") == ElevenLabsVoices.Problem.NoVoicesPermission && Asked(401, """{"detail":{"status":"invalid_api_key"}}""") == ElevenLabsVoices.Problem.BadKey
+          && Asked(404, "") == ElevenLabsVoices.Problem.NotFound && Asked(500, "") == ElevenLabsVoices.Problem.Failed, "voice lookup: refusals told apart");
+    using var web = new HttpListener();
+    var site = new UriBuilder(server.Url) { Scheme = "http", Port = server.Url.Port + 1 is var next and < 65000 ? next : 20123, Path = "/v1/voices" }.Uri;
+    web.Prefixes.Add(site.GetLeftPart(UriPartial.Authority) + "/");
+    web.Start();
+    var asked = "";
+    _ = Task.Run(async () =>
+    {
+        var context = await web.GetContextAsync();
+        asked = context.Request.RawUrl + " " + context.Request.Headers["xi-api-key"];
+        var body = Encoding.UTF8.GetBytes("""{"name":"Sarah"}""");
+        context.Response.OutputStream.Write(body, 0, body.Length);
+        context.Response.Close();
+    });
+    Check((await ElevenLabsVoices.LookUpAsync("ab/c d", "KEY", site)).Name == "Sarah" && asked == "/v1/voices/ab%2Fc%20d KEY", $"voice lookup over HTTP ({asked})");
+}
+
+Section("Engines");
+{
+    var keys = new Dictionary<string, string> { ["DOUBAO_API_KEY"] = "a", ["DEEPSEEK_API_KEY"] = "d", ["ELEVENLABS_API_KEY"] = "e" };
+    Check(Engine.Clouds.Select(k => Engine.Make(k, k.DefaultVoice(), n => keys.GetValueOrDefault(n)).GetType().Name)
+        .SequenceEqual(["Doubao3Engine", "DoubaoEngine", "DeepSeekEngine", "ElevenLabsEngine"]), "each engine is built from its key");
+    Check(Engine.All.All(k => Engine.Parse(k.Id()) == k) && Engine.Parse("nope") is null, "ids");
+    foreach (var kind in Engine.Clouds)
+        try { Engine.Make(kind, "v", _ => " "); Check(false, "a missing key throws"); } catch (SpeechException e) { Check(e.Message == "missing " + Credentials.Names(kind)[0], e.Message); }
+}
+
+Section("Keys");
+{
+    var saved = new Dictionary<string, string> { ["DOUBAO_API_KEY"] = "api-1", ["DOUBAO_RESOURCE_ID"] = "res-1" };
+    var shell = new Dictionary<string, string> { ["DOUBAO_API_KEY"] = "shell-api", ["DOUBAO_RESOURCE_ID"] = "shell-res", ["DEEPSEEK_API_KEY"] = "shell-ds" };
+    var merged = Credentials.Merge(saved, shell);
+    Check(merged["DOUBAO_API_KEY"] == "api-1" && merged["DOUBAO_RESOURCE_ID"] == "res-1" && merged["DEEPSEEK_API_KEY"] == "shell-ds", "a saved Doubao set wins; others are kept");
+    Check(!Credentials.Merge(new Dictionary<string, string> { ["DOUBAO_API_KEY"] = "api-1" }, shell).ContainsKey("DOUBAO_RESOURCE_ID"), "never a mix of saved and environment");
+    Check(Credentials.Merge(new Dictionary<string, string> { ["DOUBAO_RESOURCE_ID"] = "only" }, shell)["DOUBAO_API_KEY"] == "shell-api", "an incomplete saved set is ignored");
+    Check(Credentials.Source(EngineKind.Cloud, saved, shell) == KeySource.Saved && Credentials.Source(EngineKind.DeepSeek, saved, shell) == KeySource.Shell
+          && Credentials.Source(EngineKind.ElevenLabs, saved, shell) == KeySource.None, "sources");
+    Check(Credentials.Masked("sk-abcdef1234") == "••••1234" && Credentials.Masked("short") == "••••", "masked key shows the last 4");
+}
+
+Section("Voice names and saved voices");
+{
+    var named = new Dictionary<string, string> { ["hpp4"] = "Bella", ["abc"] = "Sarah" };
+    Check(VoiceNames.Resolve("Bella", named) == "hpp4" && VoiceNames.Resolve(" sarah ", named) == "abc" && VoiceNames.Resolve("abc", named) == "abc" && VoiceNames.Resolve("zzz", named) == "zzz", "a name resolves to its ID");
+    Check(VoiceNames.Resolve("Twin", new Dictionary<string, string> { ["a"] = "Twin", ["b"] = "twin" }) == "Twin", "an ambiguous name isn't guessed");
+    Check(VoiceNames.Cleaned("  Line\nbreak  ") == "Line break" && VoiceNames.Cleaned("   ") is null && VoiceNames.Cleaned(new string('x', 60))!.Length == 40, "names cleaned");
+    var kept = VoiceNames.Cleaned(new() { ["elevenlabs"] = new() { ["a"] = "A", ["gone"] = "G", ["b"] = " " }, ["nope"] = new() { ["x"] = "X" } }, new() { ["elevenlabs"] = ["a", "b"] });
+    Check(Json.Write(kept) == """{"elevenlabs":{"a":"A"}}""", "names kept only for saved voices of known engines");
+    Check(SavedVoices.Refusal("my_voice", EngineKind.DeepSeek, ["a"]) is null && SavedVoices.Refusal("", EngineKind.DeepSeek, []) == "Enter a voice ID."
+          && SavedVoices.Refusal("two words", EngineKind.DeepSeek, []) == "Voice IDs have no spaces." && SavedVoices.Refusal("tide", EngineKind.DeepSeek, [])!.Contains("built in")
+          && SavedVoices.Refusal("a", EngineKind.DeepSeek, ["a"])!.Contains("already saved") && SavedVoices.Refusal("Zira", EngineKind.Say, []) is not null
+          && SavedVoices.Refusal("new", EngineKind.Cloud, Enumerable.Range(0, 50).Select(i => $"v{i}").ToList())!.Contains("50"), "why a voice can't be added");
+    Check(SavedVoices.Refusal("zh_female_vv_uranus_bigtts", EngineKind.Doubao, []) is null, "3.0 and 2.0 voice lists are separate");
+    Check(Json.Write(SavedVoices.Cleaned(new() { ["deepseek"] = ["tide", "a", "a", "stella"], ["say"] = ["Alex"], ["cloud"] = [] })) == """{"deepseek":["a"]}""", "cleaning drops built-ins, repeats and other engines");
+    var sorted = SayVoices.Sorted([new("Alice", "it-IT"), new("Zira", "en-US"), new("Hazel", "en-GB"), new("Yaoyao", "zh-CN"), new("David", "en-US"), new("Huihui", "zh-CN")], ["zh-CN", "en-US"]);
+    Check(string.Join(" ", sorted.Select(v => v.Name)) == "Huihui Yaoyao David Zira Hazel Alice", $"the user's languages first ({string.Join(" ", sorted.Select(v => v.Name))})");
+    Check(SayVoices.Resolve(" zira ", [new("Microsoft Zira", "en-US")]) == "Microsoft Zira" && SayVoices.Resolve("Who", []) == "Who", "a short name is enough");
+}
+
+Section("Updates");
+{
+    Check(Updates.IsNewer("0.10.0", "0.9.9") && !Updates.IsNewer("1.0", "1.0.0") && !Updates.IsNewer("0.5.0", "0.5.1") && !Updates.IsNewer(null, "0.5.1")
+          && !Updates.IsNewer("0.6.0-beta", "0.5.1") && !Updates.IsNewer("0.6.0", "unknown"), "versions are compared as numbers");
+    Check(Updates.IsNewer("0.1.0", "0.1.0-test3") && !Updates.IsNewer("0.0.9", "0.1.0-test3"), "a release follows its test builds");
+    string Entry(string tag, string body = "", string more = "") => $$"""{"tag_name":"{{tag}}","body":"{{body}}"{{more}} }""";
+    var list = Updates.Read($"[{Entry("v9.9.9", "mac")},{Entry("windows-v0.1.0", "old")},{Entry("windows-v0.10.0", "### New\\r\\n- x")},{Entry("windows-v0.9.0")},{Entry("windows-v3.0.0", "", ",\"draft\":true")},{Entry("windows-v2.0.0", "", ",\"prerelease\":true")},{Entry("windows-v1.0-beta")},{Entry("windows-vnext")}]")!;
+    Check(string.Join(" ", list.Select(r => r.Version)) == "0.10.0 0.9.0 0.1.0", $"only published windows-v releases, newest first; Mac ones never ({string.Join(" ", list.Select(r => r.Version))})");
+    Check(list[0].Notes == "### New\n- x" && Updates.Read("{}") is null && Updates.Read("nope") is null && Updates.Read("[]")!.Count == 0, "notes, and unreadable answers");
+    var now = DateTimeOffset.UtcNow;
+    Check(Updates.IsDue(null, now) && Updates.IsDue(now.AddHours(-25), now) && !Updates.IsDue(now.AddHours(-1), now) && Updates.IsDue(now.AddHours(1), now), "once a day (and a clock that went back)");
+    Check(Updates.IsOffByEnvironment("1") && Updates.IsOffByEnvironment("YES") && !Updates.IsOffByEnvironment("0") && !Updates.IsOffByEnvironment(null), "off switch");
+    var cache = new Updates.Cache { LatestVersion = "0.5.2" };
+    Check(Updates.PendingNotice(cache, "0.5.1") == "0.5.2" && Updates.PendingNotice(cache with { CliNotified = "0.5.2" }, "0.5.1") is null
+          && Updates.PendingNotice(cache with { CliNotified = "0.5.2", LatestVersion = "0.5.3" }, "0.5.1") == "0.5.3", "boom tells once per version");
+    Check(Updates.BarVersion(cache, "0.5.1") == "0.5.2" && Updates.BarVersion(cache with { Dismissed = "0.5.2" }, "0.5.1") is null && Updates.BarVersion(cache, "0.5.2") is null, "the bar, until skipped");
+    var path = Path.Combine(temp, "update", "update.json");
+    var full = cache with { LastChecked = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000), Dismissed = "x", Installing = "0.5.2" };
+    Updates.Save(full, path);
+    Check(Updates.Load(path) == full, "what was found is kept");
+    File.WriteAllText(path, "{broken");
+    Check(Updates.Load(path) == new Updates.Cache() && Updates.Load(path + "no") == new Updates.Cache(), "a broken or missing file is empty");
+    var blocks = ReleaseNotes.Blocks("### What's New\n\n- [x] One **bold** thing\n  that wraps\n* Two\n\nA paragraph\non two lines.\n## Fixes\n- [ ] Three");
+    Check(string.Join("|", blocks.Select(b => $"{b.Kind}:{b.Text}")) == "Heading:What's New|Bullet:One **bold** thing that wraps|Bullet:Two|Paragraph:A paragraph on two lines.|Heading:Fixes|Bullet:Three", "notes: headings, bullets, paragraphs");
+    var runs = ReleaseNotes.Runs("See [GitHub](https://github.com/x) or [this](https://evil.example/x), **bold** `code` 2 * 3 [open");
+    Check(string.Concat(runs.Select(r => r.Text)) == "See GitHub or this, bold code 2 * 3 [open" && runs.Where(r => r.Link is not null).Select(r => r.Link).SequenceEqual(["https://github.com/x"])
+          && runs.Any(r => r is { Bold: true, Text: "bold" }) && runs.Any(r => r is { Code: true, Text: "code" }), "only github.com links kept");
+}
+
+Section("Installing an update");
+{
+    using var rsa = System.Security.Cryptography.RSA.Create();
+    rsa.KeySize = 3072;
+    string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "");
+    var key = Hex(rsa.ExportParameters(false).Modulus!);
+    string Sign(string version, string hash, System.Security.Cryptography.RSA? with = null)
+    {
+        var lines = $"Sonic Boom for Windows\nversion: {version}\nsha256: {hash}\n";
+        return lines + "signature: " + Convert.ToBase64String((with ?? rsa).SignData(Encoding.UTF8.GetBytes(lines), System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1)) + "\n";
+    }
+    string? Refused(string text, string version, string? with)
+    {
+        try { ReleaseUpdate.CheckSignature(text, version, with); return null; } catch (UpdateException e) { return e.Message; }
+    }
+    var setup = Encoding.UTF8.GetBytes("pretend installer");
+    var hash = ReleaseUpdate.Sha256(setup);
+    Check(ReleaseUpdate.Sha256(Encoding.UTF8.GetBytes("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256");
+    var good = Sign("0.2.0", hash);
+    Check(ReleaseUpdate.CheckSignature(good, "0.2.0", key) == hash, "a good signature");
+    Check(Refused(good, "0.3.0", key)!.Contains("is for 0.2.0"), "an older release's signature can't stand in");
+    using (var other = System.Security.Cryptography.RSA.Create()) { other.KeySize = 3072; Check(Refused(Sign("0.2.0", hash, other), "0.2.0", key)!.Contains("isn't signed"), "someone else's key"); }
+    foreach (var changed in new[] { good.Replace(hash, new string('0', 64)), good.Replace("0.2.0", "0.2.1"), good + "more\n", good.TrimEnd(), "", good.Replace("signature: ", "signature: %"), good.Replace("\n", "\r\n") })
+        Check(Refused(changed, changed.Contains("0.2.1") ? "0.2.1" : "0.2.0", key) is not null, "a changed file is refused");
+    Check(Refused(good, "0.2.0", null)!.Contains("no release key"), "a build without a key refuses every update");
+
+    // The whole way, from files standing in for GitHub.
+    var site = Directory.CreateDirectory(Path.Combine(temp, "site")).FullName;
+    string At(string name) => new Uri(Path.Combine(site, name)).AbsoluteUri;
+    void Publish(string version, byte[] installer, string signature, string? url = null)
+    {
+        File.WriteAllBytes(Path.Combine(site, ReleaseUpdate.SetupName(version)), installer);
+        File.WriteAllText(Path.Combine(site, ReleaseUpdate.SignatureName(version)), signature);
+        File.WriteAllText(Path.Combine(site, "releases.json"), Json.Write(new object[] { new Dictionary<string, object?> { ["tag_name"] = "windows-v" + version, ["assets"] = new object[]
+        {
+            new Dictionary<string, object?> { ["name"] = ReleaseUpdate.SetupName(version), ["size"] = installer.Length, ["browser_download_url"] = url ?? At(ReleaseUpdate.SetupName(version)) },
+            new Dictionary<string, object?> { ["name"] = ReleaseUpdate.SignatureName(version), ["size"] = 900, ["browser_download_url"] = At(ReleaseUpdate.SignatureName(version)) },
+        } } }));
+    }
+    var env = new Dictionary<string, string> { [Updates.TestVariable] = "1", ["SONIC_BOOM_RELEASES_URL"] = At("releases.json") };
+    var folder = Path.Combine(temp, "home2", "update");
+    async Task<string> Prepare(string current)
+    {
+        try { return await ReleaseUpdate.PrepareAsync(current, key, folder, n => env.GetValueOrDefault(n), _ => { }) is var (version, path) ? $"{version} {File.ReadAllText(path)}" : "nothing newer"; }
+        catch (UpdateException e) { return e.Message; }
+    }
+    Publish("0.2.0", setup, good);
+    Check(await Prepare("0.1.0") == "0.2.0 pretend installer", $"downloaded and checked ({await Prepare("0.1.0")})");
+    Check(await Prepare("0.2.0") == "nothing newer", "nothing newer");
+    Publish("0.2.0", Encoding.UTF8.GetBytes("something else"), good);
+    Check(await Prepare("0.1.0") == "the download doesn't match its signature", "a swapped installer is refused");
+    foreach (var bad in new[] { "https://github.com/someone/SonicBoom/releases/download/windows-v0.2.0/x.exe", "http://github.com/frank1ebaby/SonicBoom/releases/download/x.exe", "https://evil.com/https://github.com/frank1ebaby/SonicBoom/releases/download/x.exe" })
+    {
+        Publish("0.2.0", setup, good, bad);
+        Check((await Prepare("0.1.0")).Contains("isn't from Sonic Boom's GitHub releases"), $"refused: {bad}");
+    }
+    env.Remove(Updates.TestVariable);
+    Check(!Updates.IsTesting(n => env.GetValueOrDefault(n)), "stand-in addresses need the test switch");
+    ReleaseUpdate.CleanUp(folder);
+    Check(!Directory.Exists(folder), "cleaned up afterwards");
+    Check(!ReleaseUpdate.IsInstalledCopy(temp), "a copy elsewhere isn't the installed one");
+    var (o, e) = (new StringWriter(), new StringWriter());
+    Check(await BoomCli.RunAsync(["--update"], new(Path.Combine(temp, "home3")), () => { }, false, () => "", TextReader.Null, o, e, temp) == 1 && e.ToString().Contains("Nothing was changed."), "boom --update from elsewhere refuses");
 }
 
 Section("Speech controller");
@@ -277,6 +570,14 @@ Section("Settings");
     File.WriteAllText(path, "{\r\n  \"engine\": \"deepseek\",\r\n  \"voices\": {\r\n    \"deepseek\": \"tide\"\r\n  },\r\n  \"muted\": true,\r\n  \"compact\": false,\r\n  \"windowFrame\": \"10 20 600 580\"\r\n}");
     var earlier = new SettingsStore(path);
     Check(!earlier.RecoveredFromBadFile && earlier.Settings is { Engine: "deepseek", Muted: true, WindowFrame: "10 20 600 580" } && earlier.Voice(EngineKind.DeepSeek) == "tide", "settings from the first test build still work");
+    // A file from the Mac, with everything in it.
+    File.WriteAllText(path, """{"engine":"elevenlabs","voices":{"elevenlabs":"abc","local":"x"},"savedVoices":{"elevenlabs":["abc","hpp4J3VqNfWAUOO0d1Us"]},"voiceNames":{"elevenlabs":{"abc":"Sarah"}},"elevenLabsModel":"eleven_multilingual_v2","checkForUpdates":false,"boomPromptAnswered":true}""");
+    var mac = new SettingsStore(path);
+    Check(mac.Settings is { Engine: "elevenlabs", ElevenLabsModel: "eleven_multilingual_v2", CheckForUpdates: false } s && s.SavedVoices["elevenlabs"].SequenceEqual(["abc"]) && s.VoiceNames["elevenlabs"]["abc"] == "Sarah" && !s.Voices.ContainsKey("local"), "names, saved voices and model read");
+    mac.Update(mac.Settings with { Muted = true });
+    Check(Json.Write(Json.Parse(new SettingsStore(path).Settings.ToJson())) == Json.Write(Json.Parse(mac.Settings.ToJson())), "and written back the same");
+    File.WriteAllText(path, """{"engine":"warp","elevenLabsModel":"x"}""");
+    Check(new SettingsStore(path) is { RecoveredFromBadFile: false, Settings: { Engine: "say", ElevenLabsModel: "eleven_flash_v2_5", CheckForUpdates: true } }, "an unknown engine or model becomes the default");
     File.WriteAllText(path, "{ nope");
     var bad = new SettingsStore(path);
     Check(bad.RecoveredFromBadFile && bad.Settings.Engine == "say" && File.Exists(path + ".bad"), "a broken file is set aside");
@@ -292,8 +593,13 @@ Section("boom ↔ app socket");
         seen.Enqueue(request);
         if (request.Text == "hold") await hold.Task;
         return request.Cmd == "status"
-            ? new(true) { Engine = "deepseek", Voice = "stella", Muted = false, Keys = new() { ["deepseek"] = "none" } }
-            : new(true) { Result = request.Text == "muted" ? "muted" : "accepted" };
+            ? new(true)
+            {
+                Engine = "deepseek", Voice = "stella", Muted = false, Keys = new() { ["deepseek"] = "none", ["cloud"] = "saved" }, Update = "9.9.9",
+                VoiceNames = new() { ["deepseek"] = new() { ["stella"] = "Stella" }, ["elevenlabs"] = new() { ["abc"] = "Sarah" } },
+                SavedVoices = new() { ["elevenlabs"] = ["abc", "def"] }, ElevenLabsModel = "eleven_flash_v2_5",
+            }
+            : new(true) { Result = request.Text is "muted" or "no-voice" ? request.Text : "accepted", Update = request.Text == "news" ? "9.9.9" : null };
     }, maxConnections: 2);
     server.Start();
     async Task<(int Code, string Out, string Err)> Boom(string[] args, string? stdin = null)
@@ -307,7 +613,11 @@ Section("boom ↔ app socket");
           && seen.Last() == new BoomRequest("speak", "piped\ntext\n", "deepseek", "Tide"), "stdin is one message");
     Check(await Boom(["muted"]) is (3, "", "boom: Sonic Boom is muted (boom --unmute)" + "\n" or "boom: Sonic Boom is muted (boom --unmute)" + "\r\n"), "muted exits 3");
     var status = await Boom(["--status"]);
-    Check(status.Out.Contains("voice:  Stella (stella)") && status.Out.Contains("deepseek key: not set"), "status");
+    Check(status.Out.Contains("voice:  Stella (stella)") && status.Out.Contains("deepseek key: not set") && status.Out.Contains("cloud key: saved in Settings")
+          && status.Out.Contains("elevenlabs voices: Sarah (abc), def") && status.Out.Contains("doubao voices: (none saved)")
+          && status.Out.Contains("elevenlabs model: Flash v2.5 (eleven_flash_v2_5)") && status.Out.Contains("update: 9.9.9 available (boom --update)"), $"status ({status.Out})");
+    Check(await Boom(["news"]) is (0, "", var news) && news.Contains("Sonic Boom 9.9.9 is available") && news.Contains("Run: boom --update"), "a new release is announced on stderr");
+    Check(await Boom(["no-voice"]) is (1, _, var none) && none.Contains("pick one in the window or pass --tone"), "no voice chosen");
     var count = seen.Count;
     Check((await Boom([], "  \n")).Code == 0 && seen.Count == count, "blank text sends nothing");
     Check((await Boom(["--dry-run", "**Hi**"])).Out.Contains("text:   Hi") && seen.Count == count, "--dry-run speaks nothing");
@@ -348,8 +658,9 @@ Section("Command options");
     Check(P(["--tts", "say", "--tone", "Zira", "hi"]) is { Engine: "say", Voice: "Zira" }, "engine + voice");
     Check(P([], new() { ["BOOM_TTS"] = "deepseek", ["BOOM_TONE"] = "tide" }) is { Engine: "deepseek", Voice: "tide" }, "env defaults");
     Check(P(["--tts", "say"], new() { ["BOOM_TTS"] = "deepseek" }) is { Engine: "say" }, "flag beats env");
+    Check(P(["--update"]) is { Update: true } && Engine.All.All(k => P(["--tts", k.Id()]) is not null) && Engine.All.All(k => BoomCli.Usage.Contains(k.Id())), "--update, and every engine");
     Check(P(["--", "--mute"])!.Words.SequenceEqual(["--mute"]), "-- ends options");
-    foreach (var bad in new string[][] { ["--tts", "bogus"], ["--tts"], ["--mute", "text"], ["--mute", "--stop"], ["--wat"] })
+    foreach (var bad in new string[][] { ["--tts", "bogus"], ["--tts"], ["--mute", "text"], ["--mute", "--stop"], ["--wat"], ["--update", "now"], ["--update", "--mute"], ["--update", "--dry-run"] })
         Check(P(bad) is null, $"refused: {string.Join(" ", bad)}");
 #if !NETFRAMEWORK
     Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);

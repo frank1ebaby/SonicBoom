@@ -42,9 +42,12 @@ sealed class MockServer : IDisposable
     private readonly HttpListener listener = new();
     private readonly Task loop;
     public Func<string, object[]> Reply = _ => [];
+    /// <summary>Answers binary messages.</summary>
+    public Func<byte[], object[]> ReplyBytes = _ => [];
     public bool Refuse;
     public readonly ConcurrentQueue<string> Received = new();
-    public string Authorization = "", Query = "";
+    public string Authorization = "", Query = "", RawPath = "";
+    public Dictionary<string, string> Headers = [];
     public Uri Url { get; }
 
     public MockServer()
@@ -68,6 +71,8 @@ sealed class MockServer : IDisposable
             if (Refuse) { context.Response.StatusCode = 401; context.Response.Close(); continue; }
             Authorization = context.Request.Headers["Authorization"] ?? "";
             Query = context.Request.Url!.Query;
+            RawPath = context.Request.RawUrl!.Split('?')[0];
+            Headers = context.Request.Headers.AllKeys.ToDictionary(k => k!.ToLowerInvariant(), k => context.Request.Headers[k]!);
             var socket = (await context.AcceptWebSocketAsync(null)).WebSocket;
             try
             {
@@ -76,9 +81,10 @@ sealed class MockServer : IDisposable
                 {
                     var part = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), default);
                     if (part.MessageType == WebSocketMessageType.Close) break;
-                    var text = Encoding.UTF8.GetString(buffer, 0, part.Count);
-                    Received.Enqueue(text);
-                    foreach (var answer in Reply(text))
+                    var data = buffer.Take(part.Count).ToArray();
+                    var isText = part.MessageType == WebSocketMessageType.Text;
+                    if (isText) Received.Enqueue(Encoding.UTF8.GetString(data));
+                    foreach (var answer in isText ? Reply(Encoding.UTF8.GetString(data)) : ReplyBytes(data))
                     {
                         if (answer is byte[] pcm) await socket.SendAsync(new ArraySegment<byte>(pcm), WebSocketMessageType.Binary, true, default);
                         else await socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes((string)answer)), WebSocketMessageType.Text, true, default);

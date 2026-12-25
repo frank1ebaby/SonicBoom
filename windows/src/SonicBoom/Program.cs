@@ -3,7 +3,9 @@
 //
 //   SonicBoom.exe                     open the window, or bring the open one forward
 //   SonicBoom.exe --background        open it without taking the keyboard (what `boom` does)
-//   SonicBoom.exe --add-to-path DIR | --remove-from-path DIR    used by the installer only
+//   SonicBoom.exe --add-to-path DIR | --keep-on-path DIR | --remove-from-path DIR
+//                                     used by the installer only; "keep" is for updates, and does
+//                                     nothing if boom was removed in Settings
 
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -18,7 +20,14 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-        if (args is ["--add-to-path", var add]) return UserPath.Add(add) ? 0 : 1;
+        if (args is ["--add-to-path", var add])
+        {
+            var store = new SettingsStore(SonicBoomHome.Current().SettingsPath);
+            store.Update(store.Settings with { BoomRemoved = false });
+            return UserPath.Add(add) ? 0 : 1;
+        }
+        if (args is ["--keep-on-path", var keep])
+            return new SettingsStore(SonicBoomHome.Current().SettingsPath).Settings.BoomRemoved || UserPath.Add(keep) ? 0 : 1;
         if (args is ["--remove-from-path", var remove]) return UserPath.Remove(remove) ? 0 : 1;
 
         var background = args.Contains("--background");
