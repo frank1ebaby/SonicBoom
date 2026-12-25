@@ -93,7 +93,7 @@ struct ProvidersSettings: View {
             } header: {
                 header("ElevenLabs", .elevenlabs)
             } footer: {
-                Text("Use an API key from your ElevenLabs account (Developers ▸ API Keys). \(model.elevenLabsModel.label): \(model.elevenLabsModel.note.lowercased()). Free accounts can only use their own voices through the API, not Voice Library voices.")
+                Text("Use an API key from your ElevenLabs account (Developers ▸ API Keys). If you restrict it, allow Text to Speech: Access and Voices: Read. \(model.elevenLabsModel.label): \(model.elevenLabsModel.note.lowercased()). Free accounts can only use their own voices through the API, not Voice Library voices.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -234,7 +234,7 @@ struct ProvidersSettings: View {
             await model.saveKeys(.elevenlabs, values)
             if model.keySource(.elevenlabs) == .saved {
                 drafts.elevenLabsAPIKey = ""
-                await model.nameUnnamedElevenLabsVoices()
+                await model.checkElevenLabsVoices()
             }
         }
     }
@@ -338,7 +338,7 @@ struct VoicesSettings: View {
         // A fixed height that scrolls, rather than one that grows with the lists and can run off
         // the screen (0.8.0).
         .frame(width: 540, height: 620)
-        .task { await model.nameUnnamedElevenLabsVoices() }
+        .task { await model.checkElevenLabsVoices() }
     }
 
     /// Past this many saved voices, the list scrolls inside its section.
@@ -382,6 +382,13 @@ struct VoicesSettings: View {
                     .textSelection(.enabled)
             }
             Spacer()
+            if let note = model.checkNote(id, for: engine) {
+                Text(note.label)
+                    .font(.caption)
+                    .foregroundStyle(note.missing ? Color.orange : Color.secondary)
+                    .help(note.help)
+                    .accessibilityHint(note.help)
+            }
             Button("Remove") {
                 drafts.names[key] = nil
                 // "That voice is already saved." no longer holds once it's gone (0.9.1, R2-06).
@@ -467,6 +474,12 @@ struct GeneralSettings: View {
         .frame(width: 540)
         .fixedSize(horizontal: false, vertical: true)
         .onAppear { model.refreshBoomLink() }
+        .task { await model.refreshBoomOnPath() }
+        // Back from Terminal, perhaps after running the command shown here.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshBoomLink()
+            Task { await model.refreshBoomOnPath() }
+        }
     }
 
     /// The boom command: its link, and the buttons that make, fix or remove it.
@@ -483,10 +496,10 @@ struct GeneralSettings: View {
                 Spacer()
                 switch model.boomLinkStatus {
                 case .missing:
-                    Button("Install") { model.installBoomCommand() }
+                    Button("Install") { Task { await model.installBoomCommand() } }
                         .disabled(model.isTemporaryLocation)
                 case .otherCopy, .gone:
-                    Button("Use This Copy") { model.installBoomCommand() }
+                    Button("Use This Copy") { Task { await model.installBoomCommand() } }
                         .disabled(model.isTemporaryLocation)
                         .help("Points boom at this Sonic Boom instead.")
                     Button("Remove") { model.removeBoomCommand() }
@@ -497,7 +510,7 @@ struct GeneralSettings: View {
                     EmptyView()
                 }
             }
-            if model.boomLinkStatus == .installed, !model.boomOnPath {
+            if model.boomLinkStatus == .installed, model.boomOnPath == false {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("~/.local/bin isn't on your shell's PATH. Run this once in Terminal, then open a new window:")
                         .font(.callout).foregroundStyle(.secondary)

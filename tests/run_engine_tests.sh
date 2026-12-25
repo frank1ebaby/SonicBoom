@@ -9,7 +9,7 @@ trap 'rm -rf "$OUT"' EXIT
 
 "$ROOT/scripts/build.sh" >/dev/null
 swiftc -parse-as-library -target "$(uname -m)-apple-macos13.0" \
-    "$ROOT/tests/EngineTests.swift" "$ROOT"/app/Speech/*.swift "$ROOT/app/IPC.swift" "$ROOT/app/BoomCLI.swift" "$ROOT/app/Caller.swift" \
+    "$ROOT/tests/EngineTests.swift" "$ROOT"/app/Speech/*.swift "$ROOT/app/IPC.swift" "$ROOT/app/BoomCLI.swift" "$ROOT/app/Caller.swift" "$ROOT/app/KeyTests.swift" \
     "$ROOT/app/Home.swift" "$ROOT/app/Settings.swift" "$ROOT/app/Credentials.swift" \
     "$ROOT/app/Updates.swift" "$ROOT/app/BoomUpdate.swift" "$ROOT/app/ShellEnvironment.swift" \
     "$ROOT/app/Distribution.swift" "$ROOT/app/ReleaseUpdate.swift" "$ROOT/app/ReleaseNotes.swift" \
