@@ -119,6 +119,8 @@ final class BoomModel: ObservableObject {
     let copyKind = Distribution.kind(of: Bundle.main.bundleURL)
     /// The `boom` command link, as last looked at (Settings ▸ General).
     @Published var boomLinkStatus: BoomLink.Status = .missing
+    /// Whether a new Terminal window would find it; nil until asked, or if zsh can't be read.
+    @Published var boomOnPath: Bool?
     /// The last install/remove result, shown under the status.
     @Published var boomLinkMessage: String?
     /// "Update Now" (release copies): running, and what it is doing or why it stopped.
@@ -151,8 +153,8 @@ final class BoomModel: ObservableObject {
     /// the shell is kept); in memory only.
     private var savedKeys: [String: String] = [:]
     private(set) var shellEnvironment: [String: String] = [:]
-    /// Test lines started from Settings, by line id.
-    private var keyTests: [UUID: EngineKind] = [:]
+    /// Tests started from Settings.
+    private var keyTests = KeyTests()
     private var server: BoomServer?
     private var ready = false
     private var readyWaiters: [CheckedContinuation<Void, Never>] = []
@@ -169,6 +171,8 @@ final class BoomModel: ObservableObject {
             settings.voices = SavedVoices.cleanedInUse(settings.voices)
             settings.savedVoices = SavedVoices.cleaned(settings.savedVoices)
             settings.voiceNames = VoiceNames.cleaned(settings.voiceNames, saved: settings.savedVoices)
+            let saved = settings.savedVoices[EngineKind.elevenlabs.rawValue] ?? []
+            settings.checkedVoices = settings.checkedVoices.filter(saved.contains)
             if ElevenLabsModel(rawValue: settings.elevenLabsModel) == nil {
                 settings.elevenLabsModel = ElevenLabsModel.standard.rawValue
             }
@@ -181,6 +185,7 @@ final class BoomModel: ObservableObject {
         voice = saved.voices[initial.rawValue] ?? initial.defaultVoice
         savedVoices = saved.savedVoices
         voiceNames = saved.voiceNames
+        checkedVoices = saved.checkedVoices
         elevenLabsModel = ElevenLabsModel(rawValue: saved.elevenLabsModel) ?? .standard
         muted = saved.muted
         compact = saved.compact
@@ -243,6 +248,10 @@ final class BoomModel: ObservableObject {
     func removeSavedVoice(_ id: String, for engine: EngineKind) {
         setSavedVoices(savedVoices(for: engine).filter { $0 != id }, for: engine)
         setVoiceName(nil, for: id, engine: engine)
+        if engine == .elevenlabs {
+            setChecked(checkedVoices.filter { $0 != id })
+            missingVoices.remove(id)
+        }
     }
 
     // MARK: Voice names (0.9.0)
@@ -314,11 +323,12 @@ final class BoomModel: ObservableObject {
             return (false, "Another \(engine.provider) voice is already called \(name).")
         }
         var lookedUp: String?
+        var found = false
         var note: String?
         if engine == .elevenlabs, name.flatMap(VoiceNames.cleaned) == nil {
             if let key = Credentials.value(Credentials.elevenLabsAPIKey, in: controller.environment) {
                 switch await ElevenLabsVoices.lookup(id, apiKey: key) {
-                case .success(let found): lookedUp = found
+                case .success(let name): (lookedUp, found) = (name, true)
                 case .failure(.notFound): return (false, ElevenLabsVoices.LookupError.notFound.message)
                 // Saved, but unchecked: say so, so the user decides whether to keep it (0.9.1, R2-04).
                 case .failure(let error): note = "Saved without checking it with ElevenLabs. \(error.message) If it doesn't speak, remove it."
@@ -337,16 +347,55 @@ final class BoomModel: ObservableObject {
         } else if let lookedUp {
             setVoiceName(uniqueName(lookedUp, for: id, engine: engine), for: id, engine: engine)
         }
+        if found { markChecked(id) }
         return (true, note)
     }
 
-    /// Names saved ElevenLabs voices that have none yet (added before a key was set).
-    func nameUnnamedElevenLabsVoices() async {
+    // MARK: Checked ElevenLabs voices (0.10.1, R3-02)
+
+    /// Saved ElevenLabs voices known to work (`Settings.checkedVoices`).
+    @Published private(set) var checkedVoices: [String]
+    /// The ones ElevenLabs says it doesn't have; asked again each time, so not saved.
+    @Published private var missingVoices: Set<String> = []
+
+    /// What to say beside a saved voice that isn't known to work. Naming one proves nothing.
+    func checkNote(_ id: String, for engine: EngineKind) -> (label: String, help: String, missing: Bool)? {
+        guard engine == .elevenlabs, !checkedVoices.contains(id) else { return nil }
+        if missingVoices.contains(id) {
+            return ("Not found", "\(ElevenLabsVoices.LookupError.notFound.message) Check the ID, or remove it.", true)
+        }
+        return ("Not checked", "ElevenLabs hasn't confirmed this voice yet. This goes away once it does, or once the voice has spoken.", false)
+    }
+
+    private func markChecked(_ id: String) {
+        guard savedVoices(for: .elevenlabs).contains(id) else { return }
+        missingVoices.remove(id)
+        if !checkedVoices.contains(id) { setChecked(checkedVoices + [id]) }
+    }
+
+    private func setChecked(_ list: [String]) {
+        checkedVoices = list
+        store.update { $0.checkedVoices = list }
+    }
+
+    /// Asks ElevenLabs about saved voices not known to work yet (added before a key was set, say),
+    /// and names those without a name.
+    func checkElevenLabsVoices() async {
         guard let key = Credentials.value(Credentials.elevenLabsAPIKey, in: controller.environment) else { return }
-        for id in savedVoices(for: .elevenlabs) where voiceName(id, for: .elevenlabs) == nil {
-            if case .success(let found?) = await ElevenLabsVoices.lookup(id, apiKey: key),
-               voiceName(id, for: .elevenlabs) == nil {
-                setVoiceName(uniqueName(found, for: id, engine: .elevenlabs), for: id, engine: .elevenlabs)
+        for id in savedVoices(for: .elevenlabs) where !checkedVoices.contains(id) {
+            let result = await ElevenLabsVoices.lookup(id, apiKey: key)
+            // The key changed or the voice was removed while asking.
+            guard key == Credentials.value(Credentials.elevenLabsAPIKey, in: controller.environment) else { return }
+            guard savedVoices(for: .elevenlabs).contains(id) else { continue }
+            switch result {
+            case .success(let name):
+                markChecked(id)
+                if let name, voiceName(id, for: .elevenlabs) == nil {
+                    setVoiceName(uniqueName(name, for: id, engine: .elevenlabs), for: id, engine: .elevenlabs)
+                }
+            case .failure(.notFound): missingVoices.insert(id)
+            case .failure(.badKey), .failure(.noVoicesPermission): return   // the same for every voice
+            case .failure(.failed): continue
             }
         }
     }
@@ -357,8 +406,12 @@ final class BoomModel: ObservableObject {
         didSet {
             store.update { [elevenLabsModel] in $0.elevenLabsModel = elevenLabsModel.rawValue }
             refreshKeys()
-            // A test result belongs to the model it ran with (0.9.1, R2-05).
-            if oldValue != elevenLabsModel { keyMessages[.elevenlabs] = nil }
+            // A test result belongs to the model it ran with (0.9.1, R2-05), also one still on its
+            // way (0.10.1, R3-03).
+            if oldValue != elevenLabsModel {
+                keyMessages[.elevenlabs] = nil
+                keyTests.forget(.elevenlabs)
+            }
         }
     }
 
@@ -508,7 +561,7 @@ final class BoomModel: ObservableObject {
         readyWaiters.removeAll()
     }
 
-    nonisolated private static func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+    nonisolated static func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { continuation in
             DispatchQueue.global().async { continuation.resume(returning: work()) }
         }
@@ -554,6 +607,12 @@ final class BoomModel: ObservableObject {
         if let all = result.0 {
             savedKeys = all
             refreshKeys()
+            keyTests.forget(engine)   // it ran with the old key
+            // Another key can be another account, with other voices.
+            if engine == .elevenlabs {
+                setChecked([])
+                missingVoices = []
+            }
             let removing = values.isEmpty
             keyMessages[engine] = KeyMessage(removing ? "Removed the saved \(engine.provider) key." : "Saved to your Keychain.")
         } else {
@@ -569,8 +628,6 @@ final class BoomModel: ObservableObject {
     private func testedName(_ engine: EngineKind) -> String {
         engine == .elevenlabs ? "\(engine.label) \(elevenLabsModel.label)" : engine.label
     }
-    /// The name each running test reports its result under.
-    private var keyTestNames: [UUID: String] = [:]
 
     /// Speaks a short line with `engine`. The user judges it by ear; Settings shows only a failure.
     func testKey(_ engine: EngineKind) {
@@ -581,8 +638,7 @@ final class BoomModel: ObservableObject {
         let text = "This is \(engine.label), ready to speak."
         let (result, id) = start(text, engine: engine, voice: savedVoice(for: engine))
         if let id {
-            keyTests[id] = engine
-            keyTestNames[id] = testedName(engine)
+            keyTests.start(engine, id: id, name: testedName(engine))
             keyMessages[engine] = nil   // the user hears the result; only a failure is shown
         } else {
             keyMessages[engine] = KeyMessage(result == "muted" ? "Muted: turn off Mute to test."
@@ -685,10 +741,10 @@ final class BoomModel: ObservableObject {
     private func lineChanged(_ id: UUID, _ status: LineStatus) {
         if let index = lines.firstIndex(where: { $0.id == id }) { lines[index].status = status }
         guard status != .speaking, let index = speaking.firstIndex(where: { $0.id == id }) else { return }
-        let engine = speaking.remove(at: index).engine
-        if let tested = keyTests[id] {
-            keyTests[id] = nil
-            let testedName = keyTestNames.removeValue(forKey: id) ?? tested.label
+        let line = speaking.remove(at: index)
+        let engine = line.engine
+        if status == .spoken, engine == .elevenlabs { markChecked(line.voice) }
+        if let (tested, testedName) = keyTests.finish(id) {
             // A reason may end in its own full stop (a 3.0 voice refusal does, 0.8.0).
             func sentence(_ reason: String) -> String { reason.hasSuffix(".") ? String(reason.dropLast()) : reason }
             switch status {

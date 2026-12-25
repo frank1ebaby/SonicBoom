@@ -19,10 +19,11 @@ extension BoomModel {
 
     var isTemporaryLocation: Bool { Distribution.isTemporaryLocation(appURL) }
 
-    /// True if ~/.local/bin is on the PATH a login shell gets (from ~/.zshrc and friends).
-    var boomOnPath: Bool {
-        BoomLink.isOnPath(shellEnvironment["PATH"], home: linkHome)
-            || BoomLink.isOnPath(ProcessInfo.processInfo.environment["PATH"], home: linkHome)
+    /// Finds out whether a new Terminal window would find `boom`. Asked again each time it matters,
+    /// so the advice goes away once it's followed (0.10.1, R3-01).
+    func refreshBoomOnPath() async {
+        let path = await Self.offMain { ShellEnvironment.newWindowPath() }
+        boomOnPath = path.map { BoomLink.isOnPath($0, home: linkHome) }
     }
 
     /// Looks at the link again. A change made outside Sonic Boom clears the last action's message,
@@ -33,14 +34,16 @@ extension BoomModel {
         boomLinkStatus = status
     }
 
-    func installBoomCommand() {
-        switch BoomLink.install(app: appURL, home: linkHome) {
-        case .success:
-            boomLinkMessage = boomOnPath ? "Installed. Try boom \"hello\" in a new Terminal window." : nil
-        case .failure(let error):
-            boomLinkMessage = "\(error)"
-        }
+    func installBoomCommand() async {
+        let result = BoomLink.install(app: appURL, home: linkHome)
+        if case .failure(let error) = result { boomLinkMessage = "\(error)" } else { boomLinkMessage = nil }
         refreshBoomLink(keepMessage: true)
+        guard case .success = result else { return }
+        await refreshBoomOnPath()
+        // If it wouldn't be found, Settings shows what to run instead.
+        if boomLinkStatus == .installed, boomOnPath == true {
+            boomLinkMessage = "Installed. Try boom \"hello\" in a new Terminal window."
+        }
     }
 
     func removeBoomCommand() {
@@ -60,7 +63,7 @@ extension BoomModel {
     func offerBoomCommandIfNeeded() async {
         // A test setup (custom home folder) never gets a modal alert.
         guard ProcessInfo.processInfo.environment["SONIC_BOOM_HOME"] == nil else { return }
-        await waitUntilReady()   // the ~/.zshrc PATH is known by then
+        await waitUntilReady()
         refreshBoomLink()
         if isTemporaryLocation {
             try? await Task.sleep(nanoseconds: 800_000_000)   // let the window show first
@@ -74,7 +77,7 @@ extension BoomModel {
         // boom points at a copy that's gone (this one was moved): point it here. Only our own link
         // to a missing app is changed; a link to another copy that exists is left for the user.
         if case .gone(let old) = boomLinkStatus {
-            installBoomCommand()
+            await installBoomCommand()
             if boomLinkStatus == .installed {
                 boomLinkMessage = "Repaired: boom pointed at \(old), which is gone; it now points at this copy."
             }
@@ -100,7 +103,7 @@ extension BoomModel {
         let install = await Self.show(alert) == .alertFirstButtonReturn
         store.update { $0.boomPromptAnswered = true }
         guard install else { return }
-        installBoomCommand()
+        await installBoomCommand()
         guard boomLinkStatus == .installed else {
             let failed = NSAlert()
             failed.messageText = "Couldn't install the boom command."
@@ -108,7 +111,7 @@ extension BoomModel {
             await Self.show(failed)
             return
         }
-        if !boomOnPath {
+        if boomOnPath == false {
             let path = NSAlert()
             path.messageText = "One more step for boom"
             path.informativeText = "~/.local/bin isn't on your shell's PATH yet. Run this once in Terminal, "

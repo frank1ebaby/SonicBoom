@@ -12,13 +12,14 @@ enum ShellEnvironment {
     /// Blocks the calling thread for up to `timeout` seconds; call it off the main thread.
     /// Returns nil if zsh can't start, hangs past the timeout, or prints no environment; otherwise
     /// only the variables in `names` (possibly none).
-    static func capture(keeping names: Set<String>, shell path: String = "/bin/zsh",
-                        timeout: TimeInterval = 10) -> [String: String]? {
+    static func capture(keeping names: Set<String>, shell path: String = "/bin/zsh", login: Bool = false,
+                        environment: [String: String]? = nil, timeout: TimeInterval = 10) -> [String: String]? {
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: path)
         // Markers delimit the payload, so anything a zshrc prints to stdout is ignored.
-        shell.arguments = ["-i", "-c",
+        shell.arguments = (login ? ["-l"] : []) + ["-i", "-c",
                            "printf '__SONIC_BOOM_ENV_BEGIN__\\0'; /usr/bin/env -0; printf '__SONIC_BOOM_ENV_END__\\0'"]
+        if let environment { shell.environment = environment }
         let pipe = Pipe()
         shell.standardInput = FileHandle.nullDevice
         shell.standardOutput = pipe
@@ -37,6 +38,16 @@ enum ShellEnvironment {
         if shell.isRunning { shell.terminate() }
         guard !timedOut else { return nil }
         return parse(reader.data, keeping: names)
+    }
+
+    /// The PATH a new Terminal window gets: a login shell, started without this app's own variables.
+    /// An app opened from a terminal or by an agent inherits their PATH, which says nothing about
+    /// a new window (0.10.1, R3-01). Blocks like `capture`; nil if zsh can't be read.
+    static func newWindowPath(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+        var plain = environment.filter { ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG"].contains($0.key) }
+        plain["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        plain["TERM"] = "xterm-256color"
+        return capture(keeping: ["PATH"], login: true, environment: plain)?["PATH"]
     }
 
     /// The variables in `names`, from a payload between the markers; nil if the payload is missing

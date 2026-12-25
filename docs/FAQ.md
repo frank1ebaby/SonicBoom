@@ -75,6 +75,8 @@ window:
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
 ```
 
+The line disappears from Settings once new windows can find `boom`.
+
 If you clicked **Not Now** when Sonic Boom offered the command, install it from **Settings ▸
 General**.
 
@@ -131,6 +133,10 @@ To use another voice, copy its voice ID from ElevenLabs (**My Voices**) and add 
 ▸ Voices**; Sonic Boom gets its name from ElevenLabs. On the free plan, voices from the Voice
 Library can't be used through the API, so use your own voices, and the monthly character quota is
 small: keep messages short.
+
+**Not checked** beside a saved voice means ElevenLabs hasn't confirmed it yet, for example because
+there's no key, or the key can't read voices. It goes away once ElevenLabs finds the voice or the
+voice has spoken. **Not found** means ElevenLabs has no voice with that ID for your account.
 
 ### How do I name my voices?
 
@@ -212,6 +218,13 @@ is almost always the one meant to tell you something, so that's the one to speak
 and Codex hand the hook that final reply directly; elsewhere, take the last reply from the
 session's history.
 
+**Where to set it up.** The official guides show where the hook goes and which field holds the
+final reply:
+
+- Claude Code: [hooks](https://code.claude.com/docs/en/hooks) (the **Stop** event).
+- Codex: [hooks](https://developers.openai.com/codex/hooks) (the **Stop** event), or
+  [`notify`](https://developers.openai.com/codex/config-advanced).
+
 Then [tell your agent it's in a conversation](#how-should-my-agent-talk-when-its-being-heard).
 
 ### How should my agent talk when it's being heard?
@@ -250,9 +263,10 @@ Settings and saved keys are kept. **Settings ▸ Updates** shows what's new in t
 
 ### What leaves my Mac?
 
-- With a cloud voice, the text you speak goes to that provider (DeepSeek, ElevenLabs, or
-  Volcengine for Doubao), so anything an agent reads out is sent too. Adding an ElevenLabs voice
-  asks ElevenLabs for its name. The macOS voice stays on your Mac.
+- With a cloud voice, the text you speak goes to that provider (DeepSeek, ElevenLabs, or Volcengine
+  for Doubao), so anything an agent reads out is sent too. Adding an ElevenLabs voice asks
+  ElevenLabs for its name, and Settings ▸ Voices asks again about any it hasn't confirmed. The macOS
+  voice stays on your Mac.
 - The daily update check is one request to GitHub, with nothing about you in it.
 - Nothing else.
 

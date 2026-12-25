@@ -13,6 +13,8 @@ struct Settings: Codable, Equatable, Sendable {
     var savedVoices: [String: [String]] = [:]
     /// Names for saved voices, per engine, by voice ID (0.9.0). Not secret; IDs are what's sent.
     var voiceNames: [String: [String: String]] = [:]
+    /// Saved ElevenLabs voices known to work: ElevenLabs found them, or they have spoken (0.10.1).
+    var checkedVoices: [String] = []
     /// The ElevenLabs model chosen in Settings (0.9.0).
     var elevenLabsModel: String = ElevenLabsModel.standard.rawValue
     var muted = false
@@ -36,6 +38,7 @@ struct Settings: Codable, Equatable, Sendable {
         voices = try c.decodeIfPresent([String: String].self, forKey: .voices) ?? voices
         savedVoices = try c.decodeIfPresent([String: [String]].self, forKey: .savedVoices) ?? savedVoices
         voiceNames = try c.decodeIfPresent([String: [String: String]].self, forKey: .voiceNames) ?? voiceNames
+        checkedVoices = try c.decodeIfPresent([String].self, forKey: .checkedVoices) ?? checkedVoices
         elevenLabsModel = try c.decodeIfPresent(String.self, forKey: .elevenLabsModel) ?? elevenLabsModel
         muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? muted
         windowFrame = try c.decodeIfPresent(String.self, forKey: .windowFrame)

@@ -4,7 +4,7 @@ What's new in each version of Sonic Boom, newest first. Downloads are on the
 [Releases](https://github.com/frank1ebaby/SonicBoom/releases) page; Sonic Boom shows the same notes
 in **Settings ▸ Updates**.
 
-## 0.10.0
+## 0.10.1 (2026-12-25)
 
 ### What's New
 
@@ -13,6 +13,17 @@ in **Settings ▸ Updates**.
 - Sonic Boom tells agents apart by itself. If it mixes two up, name them: `boom --from jarvis "…"`.
 - `boom --stop --from jarvis` stops only that agent; the others keep talking.
 - **Recent** shows which agent sent a message, and `boom --status` shows how many are speaking.
+- A saved ElevenLabs voice says **Not checked** until ElevenLabs confirms it or it has spoken, and
+  **Not found** if ElevenLabs doesn't have it.
+
+### Fixes
+
+- The arrow keys reach every voice in the window's **Voice** list. They used to stop at the second.
+- If a new Terminal window wouldn't find `boom`, Sonic Boom now says so and shows the command to
+  run, also when it was opened from a terminal or by an agent. The advice goes away once followed.
+- In Settings, a test's result no longer appears under a model or key chosen after it started, and
+  an older test no longer replaces a newer one's result.
+- The FAQ links the official guides for setting up spoken replies in Claude Code and Codex.
 
 ## 0.9.1 (2026-12-20)
 

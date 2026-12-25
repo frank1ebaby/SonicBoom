@@ -11,7 +11,14 @@ cat > "$TMP/main.swift" <<'EOF'
 import Foundation
 // usage: probe <timeout> [NAME | ?NAME ...]   (?NAME reports presence only, never the value)
 // Keeps the names asked about, or only those in PROBE_KEEP (comma-separated) when it is set.
+// or: probe newpath   (whether a new Terminal window's PATH has ~/.local/bin)
 let args = CommandLine.arguments
+if args.count > 1, args[1] == "newpath" {
+    let path = ShellEnvironment.newWindowPath()
+    let wanted = (ProcessInfo.processInfo.environment["HOME"] ?? "") + "/.local/bin"
+    print(path == nil ? "unknown" : path!.split(separator: ":").contains(Substring(wanted)) ? "found" : "missing")
+    exit(0)
+}
 let started = Date()
 let asked = Set(args.dropFirst(2).map { $0.hasPrefix("?") ? String($0.dropFirst()) : $0 })
 let keep = ProcessInfo.processInfo.environment["PROBE_KEEP"].map { Set($0.split(separator: ",").map(String.init)) } ?? asked
@@ -67,6 +74,19 @@ zshrc "$TMP/hang" 'sleep 30'
 out="$(probe "$TMP/hang" 2)"
 check "hanging .zshrc: gives up" "$out" "result=nil"
 check "hanging .zshrc: after the timeout" "$out" "elapsed=2."
+
+# Would a new Terminal window find ~/.local/bin (0.10.1, R3-01)? The app's own PATH, which it gets
+# from whatever opened it, doesn't count.
+newpath() {  # newpath NAME FILE CONTENT APP_PATH EXPECTED
+    local home="$TMP/home-$1"; mkdir -p "$home"; [[ -z "$2" ]] || printf '%s\n' "$3" > "$home/$2"
+    check "new window, $1" "$(env -i HOME="$home" PATH="${4//HOME/$home}" TMPDIR="$TMP/tmp" "$TMP/probe" newpath)" "$5"
+}
+add='export PATH="$HOME/.local/bin:$PATH"'
+newpath "nothing set up" "" "" /usr/bin:/bin missing
+newpath "nothing set up, app opened from a terminal that has it" "" "" HOME/.local/bin:/usr/bin:/bin missing
+newpath "plain PATH in .zshenv, app opened from a terminal that has it" .zshenv 'export PATH=/usr/bin:/bin' HOME/.local/bin:/usr/bin:/bin missing
+newpath "set in .zshrc" .zshrc "$add" /usr/bin:/bin found
+newpath "set in .zprofile" .zprofile "$add" /usr/bin:/bin found
 
 check "no files written to the temp folder" "$(ls -A "$TMP/tmp" | wc -l | tr -d ' ')" "0"
 

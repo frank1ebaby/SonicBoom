@@ -561,6 +561,27 @@ func testVoiceNames() {
     settings.elevenLabsModel = "eleven_multilingual_v2"
     let again = (try? JSONEncoder().encode(settings)).flatMap { try? JSONDecoder().decode(Settings.self, from: $0) }
     check(again?.voiceNames == ["cloud": ["x": "Dacey"]] && again?.elevenLabsModel == "eleven_multilingual_v2", "names and model saved")
+    // 0.10.1 (R3-02): which ElevenLabs voices are known to work outlives a restart.
+    settings.checkedVoices = ["abc"]
+    let checked = (try? JSONEncoder().encode(settings)).flatMap { try? JSONDecoder().decode(Settings.self, from: $0) }
+    check(checked?.checkedVoices == ["abc"] && old?.checkedVoices == [], "checked voices saved; none in an older file")
+}
+
+func testKeyTests() {
+    section("Test results in Settings (0.10.1)")
+    var tests = KeyTests()
+    let old = UUID(), new = UUID(), other = UUID()
+    tests.start(.elevenlabs, id: old, name: "Multilingual v2")
+    tests.start(.deepseek, id: other, name: "DeepSeek")
+    tests.start(.elevenlabs, id: new, name: "Flash v2.5")
+    check(tests.finish(old) == nil, "an older test can't overwrite a newer one")
+    let done = tests.finish(new)
+    check(done?.engine == .elevenlabs && done?.name == "Flash v2.5" && tests.finish(new) == nil, "the latest reports once, under its own name")
+    check(tests.finish(other)?.engine == .deepseek, "each engine has its own")
+    tests.start(.elevenlabs, id: old, name: "Multilingual v2")
+    tests.forget(.elevenlabs)
+    check(tests.finish(old) == nil, "a result from before a model switch isn't shown")
+    check(tests.finish(UUID()) == nil, "ordinary messages aren't tests")
 }
 
 func testDeepSeekEngine() async {
@@ -1261,8 +1282,8 @@ func testSayVoices() {
 func testCredentials() {
     section("Credentials")
     check(Credentials.shellVariables == ["DOUBAO_API_KEY", "DOUBAO_RESOURCE_ID", "DEEPSEEK_API_KEY", "ELEVENLABS_API_KEY",
-                                         "SONIC_BOOM_NO_UPDATE_CHECK", "PATH"],
-          "only Sonic Boom's variables (and PATH, for the boom command hint) are read from the shell")
+                                         "SONIC_BOOM_NO_UPDATE_CHECK"],
+          "only Sonic Boom's variables are read from the shell")
     func payload(_ entries: [String]) -> Data {
         var d = Data("noise\u{0}__SONIC_BOOM_ENV_BEGIN__\u{0}".utf8)
         for e in entries { d.append(Data(e.utf8)); d.append(0) }
@@ -1272,7 +1293,7 @@ func testCredentials() {
     let parsed = ShellEnvironment.parse(payload(["GITHUB_TOKEN=ghp-secret", "DOUBAO_API_KEY=k=1", "PATH=/bin",
                                                  "AWS_SECRET_ACCESS_KEY=aws", "SONIC_BOOM_NO_UPDATE_CHECK=1"]),
                                         keeping: Credentials.shellVariables)
-    check(parsed == ["DOUBAO_API_KEY": "k=1", "SONIC_BOOM_NO_UPDATE_CHECK": "1", "PATH": "/bin"],
+    check(parsed == ["DOUBAO_API_KEY": "k=1", "SONIC_BOOM_NO_UPDATE_CHECK": "1"],
           "shell: other secrets dropped, ours kept (\(parsed?.keys.sorted() ?? []))")
     check(ShellEnvironment.parse(payload(["GITHUB_TOKEN=x"]), keeping: Credentials.shellVariables) == [:],
           "shell read but nothing of ours → empty, not a failure")
@@ -1772,6 +1793,7 @@ struct EngineTests {
         await testDoubao3Engine()
         await testElevenLabsEngine()
         testVoiceNames()
+        testKeyTests()
         await testDeepSeekEngine()
         await testController()
         await testSpeakTogether()
