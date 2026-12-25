@@ -268,10 +268,9 @@ using (var server = new MockServer())
     Check(ElevenLabsVoices.Read(200, """{"voice_id":"x","name":"  Bella  "}""").Name == "Bella" && ElevenLabsVoices.Read(200, """{"name":""}""") is { Name: null, Problem: null }, "voice lookup: the name, trimmed");
     Check(Asked(401, """{"detail":{"status":"missing_permissions"}}""") == ElevenLabsVoices.Problem.NoVoicesPermission && Asked(401, """{"detail":{"status":"invalid_api_key"}}""") == ElevenLabsVoices.Problem.BadKey
           && Asked(404, "") == ElevenLabsVoices.Problem.NotFound && Asked(500, "") == ElevenLabsVoices.Problem.Failed, "voice lookup: refusals told apart");
-    using var web = new HttpListener();
-    var site = new UriBuilder(server.Url) { Scheme = "http", Port = server.Url.Port + 1 is var next and < 65000 ? next : 20123, Path = "/v1/voices" }.Uri;
-    web.Prefixes.Add(site.GetLeftPart(UriPartial.Authority) + "/");
-    web.Start();
+    var (web, port) = MockServer.Listen();
+    using var stop = web;
+    var site = new Uri($"http://localhost:{port}/v1/voices");
     var asked = "";
     _ = Task.Run(async () =>
     {
@@ -626,7 +625,17 @@ Section("boom ↔ app socket");
     var count = seen.Count;
     Check((await Boom([], "  \n")).Code == 0 && seen.Count == count, "blank text sends nothing");
     Check((await Boom(["--dry-run", "**Hi**"])).Out.Contains("text:   Hi") && seen.Count == count, "--dry-run speaks nothing");
-    var held = new[] { Boom(["hold"]), Boom(["hold"]) };
+    // The request before may still be letting go of its place: then ask again, as boom's message says.
+    async Task<(int Code, string Out, string Err)> Hold()
+    {
+        while (true)
+        {
+            var reply = await Boom(["hold"]);
+            if (!reply.Err.Contains("busy")) return reply;
+            await Task.Delay(20);
+        }
+    }
+    var held = new[] { Hold(), Hold() };
     while (seen.Count < count + 2) await Task.Delay(10);
     var busy = await Boom(["one more"]);
     Check(busy.Code == 1 && busy.Err.Contains("busy"), "too many at once: told to try again");

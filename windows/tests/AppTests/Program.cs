@@ -432,12 +432,26 @@ try
     foreach (var (button, start, shot) in new[] { ("AboutVoice", "The voice ElevenLabs speaks with.", "9-about-voice"), ("AboutCompact", "Compact and Pin shrinks", "10-about-compact") })
     {
         if (button == "AboutVoice") { Pick(Option("Engine", "ElevenLabs")!); ((ExpandCollapsePattern)Need("Engine").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse(); }
-        Click(button);
-        // The explanation is in a small window of its own, which has the keyboard.
-        Check(Until(() => AutomationElement.FocusedElement.Current is { AutomationId: "Explanation" } at && at.Name.StartsWith(start)), $"{button} explains", AutomationElement.FocusedElement.Current.Name);
-        Shot(shot);
-        Input.Press(0x1B);
-        Check(Until(() => AutomationElement.FocusedElement.Current.AutomationId == button), "Esc closes it", AutomationElement.FocusedElement.Current.Name);
+        // The bubble is a small window of its own. Anything else popping up closes it, so up to 3 tries.
+        AutomationElement? Bubble() => AutomationElement.RootElement.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ProcessIdProperty, running!.Id)).Cast<AutomationElement>()
+            .Select(w => w.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "Explanation"))).FirstOrDefault(e => e is not null);
+        var (said, closed, announced) = ("", false, false);
+        AutomationFocusChangedEventHandler listen = (o, _) => { try { announced |= ((AutomationElement)o).Current.AutomationId == "Explanation"; } catch (ElementNotAvailableException) { } };
+        Automation.AddAutomationFocusChangedEventHandler(listen);
+        for (var tries = 0; tries < 3 && !closed; tries++)
+        {
+            Input.Guard();
+            Click(button);
+            if (!Until(() => (said = Bubble()?.Current.Name ?? "") != "", 5)) continue;
+            Shot(shot);
+            if (Input.FrontProcess() != running!.Id) continue;
+            Input.Press(0x1B);
+            closed = Until(() => Bubble() is null && AutomationElement.FocusedElement.Current.AutomationId == button, 5);
+        }
+        Automation.RemoveAutomationFocusChangedEventHandler(listen);
+        Check(said.StartsWith(start), $"{button} explains", said);
+        Check(closed, "Esc closes it, and the keyboard is back on the button", AutomationElement.FocusedElement.Current.Name);
+        Note($"{button} announced to screen readers: {announced}");
     }
     Pick(Option("Engine", "Windows built-in voice")!);
     ((ExpandCollapsePattern)Need("Engine").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
@@ -484,8 +498,8 @@ try
     Check(Set("BoomStatus") is { } where && ((ValuePattern)where.GetCurrentPattern(ValuePattern.Pattern)).Current.Value.StartsWith("Installed at "), "General says where boom is");
     Shot("13-general");
     Tab("Updates");
-    Check(Says("0.0.2") && Says("Showing the last 2 releases"), "release notes, without the Mac's");
-    Check(Says("Sonic Boom ") && Find("UpdateNow") is null, "older releases aren't offered");
+    Check(Says("Sonic Boom 0.0.2 release notes") && Says("Showing the last 2 releases"), "release notes, without the Mac's");
+    Check(Says("Sonic Boom 0.1.0") && Find("UpdateNow") is null, "older releases aren't offered");
     Shot("14-updates");
 
     Console.WriteLine("• Saved keys");

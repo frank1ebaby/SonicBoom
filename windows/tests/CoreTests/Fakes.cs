@@ -39,7 +39,7 @@ sealed class FakeEngine(params Func<Action<byte[]>, CancellationToken, Task>[] s
 /// <summary>A local WebSocket server that answers each text message with what `Reply` returns.</summary>
 sealed class MockServer : IDisposable
 {
-    private readonly HttpListener listener = new();
+    private readonly HttpListener listener;
     private readonly Task loop;
     public Func<string, object[]> Reply = _ => [];
     /// <summary>Answers binary messages.</summary>
@@ -52,14 +52,25 @@ sealed class MockServer : IDisposable
 
     public MockServer()
     {
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        listener.Prefixes.Add($"http://localhost:{port}/");
-        listener.Start();
+        (listener, var port) = Listen();
         Url = new($"ws://localhost:{port}/v1/tools/tts");
         loop = Task.Run(AcceptAsync);
+    }
+
+    /// <summary>A web server on a free port. Another program can take the port first: then it tries the next.</summary>
+    public static (HttpListener Listener, int Port) Listen()
+    {
+        for (var tries = 0; ; tries++)
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            var listener = new HttpListener();
+            listener.Prefixes.Add($"http://localhost:{port}/");
+            try { listener.Start(); return (listener, port); }
+            catch (HttpListenerException) when (tries < 20) { }
+        }
     }
 
     private async Task AcceptAsync()
