@@ -63,9 +63,25 @@ the first launch. You only do this once:
 On an account without admin rights, macOS may ask for an administrator's name and password here,
 and again when you move Sonic Boom into Applications.
 
+### On Windows
+
+You need **Windows 11**. The Windows version has the same features, and its own version numbers.
+
+1. Download `Sonic-Boom-Setup-<version>.exe` from the
+   [Windows releases](https://github.com/frank1ebaby/SonicBoom/releases?q=windows-v&expanded=true)
+   (GitHub's "Latest" is always the Mac version).
+2. Open it. Windows may say **"Windows protected your PC"**, because Sonic Boom isn't signed through a
+   paid certificate. Click **More info**, then **Run anyway**.
+3. Follow the installer. It installs just for you, without admin rights, and includes the `boom`
+   command: open a new terminal window to use it. It works in PowerShell, Command Prompt, Git Bash and
+   WSL.
+
+The built-in Windows voice works out of the box. Where Windows differs from the Mac, the
+[FAQ](docs/FAQ.md#windows) says so.
+
 ### Build it yourself
 
-With Apple's Command Line Tools installed (`xcode-select --install`):
+For Windows, see [windows/README.md](windows/README.md). For the Mac, with Apple's Command Line Tools installed (`xcode-select --install`):
 
 ```bash
 git clone https://github.com/frank1ebaby/SonicBoom.git
@@ -75,11 +91,11 @@ scripts/install.sh
 
 ## Set up a cloud voice
 
-1. Open **Sonic Boom ▸ Settings… ▸ TTS API Providers**.
+1. Open **Sonic Boom ▸ Settings… ▸ TTS API Providers** (on Windows: the **Settings** button).
 2. Paste your API key, then click **Save** and **Test**.
 3. Pick the engine and a voice in the main window.
 
-Keys are kept in your macOS Keychain, never in a file.
+Keys are kept in your macOS Keychain (on Windows: Credential Manager), never in a file.
 
 ## Making your agent talk
 

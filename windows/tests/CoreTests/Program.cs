@@ -357,8 +357,13 @@ Section("Updates");
 
 Section("Installing an update");
 {
-    using var rsa = System.Security.Cryptography.RSA.Create();
-    rsa.KeySize = 3072;
+    // The .NET Framework's RSA.Create() ignores KeySize.
+#if NETFRAMEWORK
+    System.Security.Cryptography.RSA NewKey() => new System.Security.Cryptography.RSACng(3072);
+#else
+    System.Security.Cryptography.RSA NewKey() => System.Security.Cryptography.RSA.Create(3072);
+#endif
+    using var rsa = NewKey();
     string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "");
     var key = Hex(rsa.ExportParameters(false).Modulus!);
     string Sign(string version, string hash, System.Security.Cryptography.RSA? with = null)
@@ -376,7 +381,7 @@ Section("Installing an update");
     var good = Sign("0.2.0", hash);
     Check(ReleaseUpdate.CheckSignature(good, "0.2.0", key) == hash, "a good signature");
     Check(Refused(good, "0.3.0", key)!.Contains("is for 0.2.0"), "an older release's signature can't stand in");
-    using (var other = System.Security.Cryptography.RSA.Create()) { other.KeySize = 3072; Check(Refused(Sign("0.2.0", hash, other), "0.2.0", key)!.Contains("isn't signed"), "someone else's key"); }
+    using (var other = NewKey()) { Check(Refused(Sign("0.2.0", hash, other), "0.2.0", key)!.Contains("isn't signed"), "someone else's key"); }
     foreach (var changed in new[] { good.Replace(hash, new string('0', 64)), good.Replace("0.2.0", "0.2.1"), good + "more\n", good.TrimEnd(), "", good.Replace("signature: ", "signature: %"), good.Replace("\n", "\r\n") })
         Check(Refused(changed, changed.Contains("0.2.1") ? "0.2.1" : "0.2.0", key) is not null, "a changed file is refused");
     Check(Refused(good, "0.2.0", null)!.Contains("no release key"), "a build without a key refuses every update");

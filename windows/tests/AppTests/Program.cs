@@ -437,7 +437,7 @@ try
     ((ExpandCollapsePattern)Need("SayVoice").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
     Shot("11-windows-voices");
     ((ExpandCollapsePattern)Need("SayVoice").GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
-    var typedVoice = Run(boom, ["--tts", "say", "--voice", "zira", "A named voice"]);
+    var typedVoice = Run(boom, ["--tts", "say", "--tone", "zira", "A named voice"]);
     Check(typedVoice.Code == 0 && Until(() => Recent().FirstOrDefault()?.StartsWith("A named voice, spoken") == true, 20), "a Windows voice by its short name", string.Join(" | ", Recent()));
 
     Console.WriteLine("• Voices in Settings");

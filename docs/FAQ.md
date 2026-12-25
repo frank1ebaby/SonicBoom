@@ -31,6 +31,14 @@
 - [Can other programs make Sonic Boom speak?](#can-other-programs-make-sonic-boom-speak)
 - [How do I uninstall?](#how-do-i-uninstall)
 
+**Windows**
+- [Why does Windows say it protected my PC?](#why-does-windows-say-it-protected-my-pc)
+- [What's different on Windows?](#whats-different-on-windows)
+- [`boom` isn't found on Windows.](#boom-isnt-found-on-windows)
+- [The Windows voice can't read Chinese (or another language).](#the-windows-voice-cant-read-chinese-or-another-language)
+- [How do I keep my keys in environment variables on Windows?](#how-do-i-keep-my-keys-in-environment-variables-on-windows)
+- [How do I uninstall it from Windows?](#how-do-i-uninstall-it-from-windows)
+
 **For developers**
 - [How do I build and test it?](#how-do-i-build-and-test-it)
 
@@ -261,6 +269,56 @@ accounts on the Mac can't. Messages are capped at 800 characters, and **Mute** s
 
 **Built yourself:** run `scripts/uninstall.sh` from the clone (`--all` also removes settings and
 saved keys).
+
+## Windows
+
+### Why does Windows say it protected my PC?
+
+Windows warns about downloads from authors without a paid certificate. Click **More info**, then **Run
+anyway**. Updates from inside the app are checked with Sonic Boom's own signature instead. A company PC
+may block such programs entirely; its administrator can allow it.
+
+### What's different on Windows?
+
+- **Check for Updates…** is in the title bar's menu (right-click the title bar), and **Check Now** in
+  **Settings ▸ Updates**. Updating works as on the Mac, also with `boom --update`.
+- **Settings** is a button in the window, or **Ctrl+,**.
+- **Compact and Pin** follows you when you switch desktops, instead of being on all of them at once.
+- **Keys** are in Windows Credential Manager, as **Sonic Boom**.
+- The settings folder is `%USERPROFILE%\.sonic-boom`.
+
+### `boom` isn't found on Windows.
+
+Terminal windows that were open before installing don't know it yet: open a new one. Otherwise, look in
+**Settings ▸ General**, and click **Install** if it isn't installed.
+
+In WSL, `boom` works as long as WSL can run Windows programs and adds the Windows PATH, which it does
+unless that was turned off in `/etc/wsl.conf`.
+
+### The Windows voice can't read Chinese (or another language).
+
+Each Windows voice reads its own language, and Windows installs only those of your own. Add one in
+Windows' **Settings ▸ Time & language ▸ Speech ▸ Add voices**, reopen Sonic Boom, and pick it from the
+Voice menu. If a message is Chinese and there's no Chinese voice, Sonic Boom says so. The newer natural
+voices in Windows' Narrator can't be used by other apps.
+
+### How do I keep my keys in environment variables on Windows?
+
+Run the lines you need in PowerShell, then reopen Sonic Boom:
+
+```powershell
+setx DEEPSEEK_API_KEY "…"
+setx ELEVENLABS_API_KEY "…"
+setx DOUBAO_API_KEY "…"
+```
+
+Windows stores these unencrypted, so saving keys in Settings is safer. Keys saved there are used first.
+
+### How do I uninstall it from Windows?
+
+Windows' **Settings ▸ Apps ▸ Installed apps ▸ Sonic Boom ▸ Uninstall**. Optional, to remove everything:
+the folder `%USERPROFILE%\.sonic-boom`, and **Sonic Boom** under **Credential Manager ▸ Windows
+Credentials**.
 
 ## For developers
 
