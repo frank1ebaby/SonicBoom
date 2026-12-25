@@ -140,11 +140,17 @@ public static class ReleaseUpdate
         catch (System.ComponentModel.Win32Exception error) { throw new UpdateException($"Windows didn't start the installer ({error.Message})"); }
     }
 
-    /// <summary>Removes the folder a finished update's installer was in.</summary>
+    /// <summary>
+    /// Removes the folder a finished update's installer was in. Virus scanners can hold on to a program
+    /// that has just ended, so it tries for 3 seconds; whatever is left goes with the next update.
+    /// </summary>
     public static void CleanUp(string folder)
     {
-        try { if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        for (var tries = 0; tries < 15; tries++)
+        {
+            try { if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true); return; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Thread.Sleep(200); }
+        }
     }
 
     /// <summary>`boom --update`.</summary>

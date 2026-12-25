@@ -78,7 +78,7 @@ public sealed partial class AppModel
     private async Task FinishUpdateAsync()
     {
         if (cache.Installing is not { } version) return;
-        ReleaseUpdate.CleanUp(updateFolder);
+        await Task.Run(() => ReleaseUpdate.CleanUp(updateFolder));
         var failed = Updates.IsNewer(version, CurrentVersion);
         UpdateProgress = failed ? "Couldn't update: the installer couldn't replace Sonic Boom. Nothing was changed." : $"Updated to {version}.";
         Remember(cache with { Installing = null });
@@ -107,7 +107,7 @@ public sealed partial class AppModel
             ReleaseNotesProblem = "Couldn't load the release notes. Check your connection, then Refresh.";
             UpdateCheckMessage = $"Couldn't check: {problem}.";
         }
-        IsCheckingForUpdates = false;
+        finally { IsCheckingForUpdates = false; }
         Remember(cache with { LastChecked = DateTimeOffset.UtcNow });
         return problem;
     }

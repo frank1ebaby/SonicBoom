@@ -59,9 +59,19 @@ public sealed partial class AppModel : INotifyPropertyChanged
             SetStatus("settings.json couldn't be read; it was kept as settings.json.bad and defaults are in use.", Tone.Error);
         cache = Updates.Load(updateCachePath = home.UpdateCachePath);
         updateFolder = home.UpdateFolder;
-        _ = LoadAsync();
-        _ = RunUpdateChecksAsync();
+        InBackground(LoadAsync);
+        InBackground(RunUpdateChecksAsync);
     }
+
+    /// <summary>
+    /// Runs on the window's thread once it is up, and stays there after each await (before that, an
+    /// await would carry on elsewhere). An error is logged rather than lost.
+    /// </summary>
+    private void InBackground(Func<Task> work) => dispatcher.InvokeAsync(async () =>
+    {
+        try { await work(); }
+        catch (Exception error) { log.Write($"unhandled: {error}"); }
+    });
 
     /// <summary>Reads saved keys and installed voices once at launch, off the window's thread.</summary>
     private async Task LoadAsync()

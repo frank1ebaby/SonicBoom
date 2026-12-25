@@ -244,9 +244,14 @@ void TestUpdates(string folder)
     }
     bool Reopened(int before)
     {
-        if (!Until(() => Process.GetProcessesByName("SonicBoom").Any(p => p.Id != before), 40)) return false;
-        running = Process.GetProcessesByName("SonicBoom").First(p => p.Id != before);
-        return true;
+        // With a window: the installer also runs the app for a moment to look after PATH.
+        return Until(() =>
+        {
+            var next = Process.GetProcessesByName("SonicBoom").FirstOrDefault(p => p.Id != before && p.MainWindowHandle != 0);
+            if (next is null) return false;
+            running = next;
+            return true;
+        }, 40);
     }
     var good = Path.Combine(folder, "Sonic-Boom-Setup-99.0.0.exe");
     var tampered = Path.Combine(home, "tampered.exe");
@@ -296,6 +301,8 @@ void TestUpdates(string folder)
     Tab("General");
     Press("RemoveBoom");
     Check(Until(() => !UserPath().Contains(bin)), "Remove takes boom off PATH", UserPath());
+    ((WindowPattern)Other("Settings")!.GetCurrentPattern(WindowPattern.Pattern)).Close();
+    Shot("u3-bar");
     Click("UpdateNow");
     Check(Reopened(id), "the app restarts itself");
     Check(Installed().Contains("99.0.0"), "the new version is installed", Installed());

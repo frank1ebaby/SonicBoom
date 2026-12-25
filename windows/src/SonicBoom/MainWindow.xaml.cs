@@ -225,6 +225,17 @@ public partial class MainWindow : Window
     }
 }
 
+/// <summary>What a "?" says, as one text for screen readers (a plain ContentControl isn't announced at all).</summary>
+public sealed class Explanation : ContentControl
+{
+    protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+    private sealed class Peer(Explanation owner) : FrameworkElementAutomationPeer(owner)
+    {
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Text;
+        protected override string GetClassNameCore() => nameof(Explanation);
+    }
+}
+
 /// <summary>Text for the eye only: agents and screen readers get the same words from the text box itself.</summary>
 public sealed class Decoration : TextBlock
 {

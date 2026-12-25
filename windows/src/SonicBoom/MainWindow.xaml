@@ -17,13 +17,13 @@
       <Setter Property="PopupAnimation" Value="Fade" />
       <Setter Property="Placement" Value="Top" />
     </Style>
-    <Style x:Key="ExplanationCard" TargetType="ContentControl">
+    <Style x:Key="ExplanationCard" TargetType="local:Explanation">
       <Setter Property="FocusVisualStyle" Value="{x:Null}" />
       <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
       <Setter Property="AutomationProperties.Name" Value="{Binding Content, RelativeSource={RelativeSource Self}}" />
       <Setter Property="Template">
         <Setter.Value>
-          <ControlTemplate TargetType="ContentControl">
+          <ControlTemplate TargetType="local:Explanation">
             <Border Margin="10" Width="310" Padding="14,12" CornerRadius="8" BorderThickness="1"
                     Background="{DynamicResource PopupBrush}" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
               <Border.Effect><DropShadowEffect BlurRadius="10" ShadowDepth="3" Direction="270" Opacity="0.22" /></Border.Effect>
@@ -104,7 +104,7 @@
           <Button x:Name="VoiceHelp" Style="{StaticResource HelpButton}" Click="ShowVoiceHelp" Visibility="{Binding IsCloud, Converter={StaticResource Shown}}"
                   ToolTip="What a voice ID is, and this provider's default." AutomationProperties.Name="About Voice" AutomationProperties.AutomationId="AboutVoice" />
           <Popup x:Name="VoicePopup" Style="{StaticResource Explanation}" PlacementTarget="{Binding ElementName=VoiceHelp}" Closed="ExplanationClosed">
-            <ContentControl Style="{StaticResource ExplanationCard}" Content="{Binding VoiceHelp}" PreviewKeyDown="ExplanationKey" AutomationProperties.AutomationId="Explanation" />
+            <local:Explanation Style="{StaticResource ExplanationCard}" Content="{Binding VoiceHelp}" PreviewKeyDown="ExplanationKey" AutomationProperties.AutomationId="Explanation" />
           </Popup>
           <ComboBox Width="313" ItemsSource="{Binding Source={StaticResource SayVoices}}" SelectedItem="{Binding SayVoice}"
                     IsSynchronizedWithCurrentItem="False" Visibility="{Binding IsSay, Converter={StaticResource Shown}}"
@@ -235,7 +235,7 @@
           <Button x:Name="CompactHelp" Style="{StaticResource HelpButton}" Click="ShowCompactHelp"
                   AutomationProperties.Name="About Compact and Pin" AutomationProperties.AutomationId="AboutCompact" />
           <Popup x:Name="CompactPopup" Style="{StaticResource Explanation}" PlacementTarget="{Binding ElementName=CompactHelp}" Closed="ExplanationClosed">
-            <ContentControl Style="{StaticResource ExplanationCard}" Content="{x:Static local:AppModel.CompactHelp}" PreviewKeyDown="ExplanationKey" AutomationProperties.AutomationId="Explanation" />
+            <local:Explanation Style="{StaticResource ExplanationCard}" Content="{x:Static local:AppModel.CompactHelp}" PreviewKeyDown="ExplanationKey" AutomationProperties.AutomationId="Explanation" />
           </Popup>
           <Button x:Name="ExpandButton" Content="Expand" Margin="8,0,0,0" Click="ToggleCompact"
                   ToolTip="Back to the full window, which stops floating above other apps." AutomationProperties.AutomationId="Expand" />
