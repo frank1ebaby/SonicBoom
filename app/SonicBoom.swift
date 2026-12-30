@@ -464,6 +464,24 @@ final class BoomModel: ObservableObject {
 
     private weak var mainWindow: NSWindow?
     private weak var settingsWindow: NSWindow?
+    /// Makes the main window again after it was closed (0.11.0); SwiftUI's own action, handed over by
+    /// the window when it first appears.
+    var reopenWindow: (() -> Void)?
+
+    /// Whether the main window is on screen (not closed or minimized).
+    var isWindowShown: Bool { mainWindow?.isVisible == true && mainWindow?.isMiniaturized == false }
+
+    /// Shows the main window, wherever it went: closed, minimized or behind other apps (0.11.0).
+    func showWindow(activate: Bool = true) {
+        if activate { NSApp.activate(ignoringOtherApps: true) }
+        if let mainWindow, mainWindow.isVisible || mainWindow.isMiniaturized {
+            mainWindow.deminiaturize(nil)
+            mainWindow.makeKeyAndOrderFront(nil)
+        } else {
+            reopenWindow?()
+        }
+        requestFocus()
+    }
 
     /// Opens Settings on `tab` (or brings it forward).
     func openSettings(_ tab: SettingsTab) {
@@ -821,7 +839,26 @@ struct WindowReader: NSViewRepresentable {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    static private(set) weak var shared: AppDelegate?
+    private var menuBarIcon: MenuBarIcon?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.shared = self
+        MainActor.assumeIsolated { menuBarIcon = MenuBarIcon(model: .shared) }
+    }
+
+    /// Closing the window keeps Sonic Boom in the menu bar, ready for `boom` (0.11.0; it used to quit).
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// A click on the Dock icon, or opening the app again, brings the window back. macOS has already
+    /// activated the app if it should be: `boom` opens it with `open -g`, which must never take focus.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        MainActor.assumeIsolated {
+            if BoomModel.shared.isWindowShown { return true }
+            BoomModel.shared.showWindow(activate: false)
+            return false
+        }
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated { BoomModel.shared.shutdown() }

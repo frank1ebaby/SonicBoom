@@ -4,6 +4,17 @@ What's new in each version of Sonic Boom, newest first. Downloads are on the
 [Releases](https://github.com/frank1ebaby/SonicBoom/releases) page; Sonic Boom shows the same notes
 in **Settings ▸ Updates**.
 
+## 0.11.0
+
+### What's New
+
+- **A new app icon:** a chat bubble going "boom", with sound bars for a face.
+- **Sonic Boom lives in the menu bar.** Its icon bounces while anyone speaks, rests when idle, and
+  has a slash when muted. Its menu shows the engine, the voice and which agent is speaking, with a
+  **Stop** button and a **Mute** switch.
+- **Closing the window no longer quits Sonic Boom**, so `boom` keeps answering right away. To bring
+  the window back, use the menu bar icon or click Sonic Boom in the Dock.
+
 ## 0.10.1 (2026-12-25)
 
 ### What's New

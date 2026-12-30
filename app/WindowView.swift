@@ -11,12 +11,14 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var model: BoomModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Group {
             if model.compact { compactView } else { full }
         }
         .background(WindowReader { model.attach($0) })
+        .onAppear { model.reopenWindow = { openWindow(id: "main") } }
     }
 
     private var full: some View {
