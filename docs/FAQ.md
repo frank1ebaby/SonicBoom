@@ -179,6 +179,13 @@ your password and click **Always Allow** ("Allow" alone asks again at every laun
 - **Recent** shows the last 10 messages and which agent sent each, in memory only.
 - Messages can be up to 800 characters.
 
+### Why is Sonic Boom still running after I close its window?
+
+So your agents can keep talking. Sonic Boom stays in the menu bar, where its icon shows what it's
+doing: the bars bounce while anyone speaks, rest when idle, and a slash means it's muted. Click it to
+stop, mute, open the window or Settings, or quit. Clicking Sonic Boom in the Dock also brings the
+window back. If macOS **Reduce Motion** is on, the bars don't bounce.
+
 ### What can `boom` do?
 
 ```bash
@@ -286,7 +293,8 @@ accounts on the Mac can't. Messages are capped at 800 characters, and **Mute** s
 
 **Downloaded copy:**
 1. **Settings ▸ General ▸ Remove** next to the `boom` command.
-2. Quit Sonic Boom and move it to the Trash.
+2. Quit Sonic Boom (from its menu bar icon; closing the window isn't enough) and move it to the
+   Trash.
 3. Optional, to remove everything: the folder `~/.sonic-boom`, and the **Sonic Boom** item in
    Keychain Access (your saved keys; see [Keychain Access opens Passwords instead](#keychain-access-opens-passwords-instead)).
 
@@ -306,6 +314,8 @@ tests/test_update.sh           # boom --update for a built copy
 tests/test_release.sh          # packaging and updating a release copy
 tests/test_shell_env.sh        # reading ~/.zshrc settings
 tests/test_accessibility.sh    # a guard for the 0.9.1 accessibility crash
+tests/test_voice_list.sh       # picking voices with the arrow keys (shows a window)
+tests/test_menu_bar.sh         # the menu bar icon, and closing the window (shows the app)
 ```
 
 Releases are built with `scripts/package.sh`, which signs and zips the tagged version. There are no
