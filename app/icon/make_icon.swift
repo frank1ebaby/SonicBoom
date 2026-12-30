@@ -4,7 +4,6 @@
 //   swift app/icon/make_icon.swift <output.png>
 //
 // A 1024×1024 PNG on Apple's icon grid; scripts/make-icon.sh turns it into AppIcon.icns.
-// The bars are holes in the bubble: the tile shows through them, so bars and tile always match.
 
 import CoreGraphics
 import Foundation
@@ -13,7 +12,7 @@ import UniformTypeIdentifiers
 
 // MARK: The design, in a 100 × 100 tile with the origin at the top left
 
-let tileColor: UInt32 = 0xFFFFFF, bubbleColor: UInt32 = 0x2A315E
+let tileColor: UInt32 = 0x6A3DF0, bubbleColor: UInt32 = 0xFFFFFF, barColor: UInt32 = 0x3B1AA8
 
 /// The bubble's outline: spikes and notches in turn; the ninth spike is the tail.
 let corners: [CGPoint] = [
@@ -28,8 +27,7 @@ let spikeRounding: CGFloat = 4.2, notchRounding: CGFloat = 2.6
 let bars: [(x: CGFloat, height: CGFloat)] = [(36.7, 14.8), (50, 34.6), (63.3, 20.4)]
 let barsY: CGFloat = 49.9, barWidth: CGFloat = 6.6
 
-/// Bubble with bar-shaped holes (fill it with the even-odd rule).
-let mark: CGPath = {
+let bubble: CGPath = {
     let path = CGMutablePath()
     for (i, corner) in corners.enumerated() {
         let rounding = i.isMultiple(of: 2) ? spikeRounding : notchRounding
@@ -44,6 +42,11 @@ let mark: CGPath = {
         path.addQuadCurve(to: towards(corners[(i + 1) % corners.count]), control: corner)
     }
     path.closeSubpath()
+    return path
+}()
+
+let barShapes: CGPath = {
+    let path = CGMutablePath()
     for bar in bars {
         path.addRoundedRect(in: CGRect(x: bar.x - barWidth / 2, y: barsY - bar.height / 2, width: barWidth, height: bar.height),
                             cornerWidth: barWidth / 2, cornerHeight: barWidth / 2)
@@ -52,6 +55,8 @@ let mark: CGPath = {
 }()
 
 // MARK: Drawing
+// Flat colors only. With a fade on the tile or a shadow under the bubble, macOS's Clear style makes the
+// tile dark at small sizes and gray at large ones, so it would change as the Dock magnifies it.
 
 let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
 
@@ -79,9 +84,12 @@ func writePNG(to url: URL) -> Bool {
     // The design's y axis points down.
     ctx.translateBy(x: tile.minX, y: tile.maxY)
     ctx.scaleBy(x: tile.width / 100, y: -tile.height / 100)
-    ctx.addPath(mark)
+    ctx.addPath(bubble)
     ctx.setFillColor(color(bubbleColor))
-    ctx.fillPath(using: .evenOdd)
+    ctx.fillPath()
+    ctx.addPath(barShapes)
+    ctx.setFillColor(color(barColor))
+    ctx.fillPath()
 
     guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
     else { return false }
