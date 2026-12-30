@@ -1,4 +1,5 @@
-// The Settings page (⌘,): API keys for the cloud engines, saved in the macOS login Keychain.
+// Three of the Settings pages (⌘,): API Providers (keys for the cloud engines, saved in the macOS
+// login Keychain), Voices and General. The window around them is in SettingsLayout.swift.
 // Every control has visible text that matches its accessibility name, for people and agents.
 
 import SwiftUI
@@ -26,33 +27,7 @@ final class KeyDrafts: ObservableObject {
     @Published var elevenLabsAPIKey = ""
 }
 
-/// The Settings tabs.
-enum SettingsTab: Hashable { case providers, voices, general, updates }
-
-/// The Settings window (⌘,): one toolbar tab per group, in the standard macOS style.
-struct SettingsView: View {
-    @EnvironmentObject private var model: BoomModel
-
-    var body: some View {
-        TabView(selection: $model.settingsTab) {
-            ProvidersSettings()
-                .tabItem { Label("TTS API Providers", systemImage: "waveform") }
-                .tag(SettingsTab.providers)
-            VoicesSettings()
-                .tabItem { Label("Voices", systemImage: "person.wave.2") }
-                .tag(SettingsTab.voices)
-            GeneralSettings()
-                .tabItem { Label("General", systemImage: "gearshape") }
-                .tag(SettingsTab.general)
-            UpdatesSettings()
-                .tabItem { Label("Updates", systemImage: "arrow.triangle.2.circlepath") }
-                .tag(SettingsTab.updates)
-        }
-        .background(WindowReader { model.attachSettings($0) })
-    }
-}
-
-/// TTS API Providers: keys for the cloud engines.
+/// API Providers: keys for the cloud engines.
 struct ProvidersSettings: View {
     @EnvironmentObject private var model: BoomModel
     @ObservedObject private var drafts = KeyDrafts.shared
@@ -70,8 +45,7 @@ struct ProvidersSettings: View {
                 header("Doubao (Volcengine)", .cloud)
             } footer: {
                 Text("Use an API key from the Volcengine console. One key works for both Doubao and Doubao (legacy); the resource ID is used by Doubao (legacy) only.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .settingsNote()
             }
 
             Section {
@@ -94,38 +68,35 @@ struct ProvidersSettings: View {
                 header("ElevenLabs", .elevenlabs)
             } footer: {
                 Text("Use an API key from your ElevenLabs account (Developers ▸ API Keys). If you restrict it, allow Text to Speech: Access and Voices: Read. \(model.elevenLabsModel.label): \(model.elevenLabsModel.note.lowercased()). Free accounts can only use their own voices through the API, not Voice Library voices.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .settingsNote()
             }
 
             Section {
-                Text("""
-                export DOUBAO_API_KEY="…"
-                export DOUBAO_RESOURCE_ID="…"
-                export DEEPSEEK_API_KEY="…"
-                export ELEVENLABS_API_KEY="…"
-                """)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.secondary)
-                // No .accessibilityLabel here: on selectable text it made SwiftUI resolve the label
-                // through itself forever once the tab was shown again, and an accessibility read
-                // (a computer-use agent) crashed the app (0.9.1). tests/test_accessibility.sh.
-                .textSelection(.enabled)
-            } header: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Use environment variables")
-                    Text("Prefer the terminal? Add the lines you need to ~/.zshrc, then reopen Sonic Boom.")
-                        .font(.body).fontWeight(.regular).foregroundStyle(.secondary)
+                DisclosureGroup("Use environment variables") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Prefer the terminal? Add the lines you need to ~/.zshrc, then reopen Sonic Boom.")
+                            .settingsNote()
+                        Text("""
+                        export DOUBAO_API_KEY="…"
+                        export DOUBAO_RESOURCE_ID="…"
+                        export DEEPSEEK_API_KEY="…"
+                        export ELEVENLABS_API_KEY="…"
+                        """)
+                        .font(.system(.callout, design: .monospaced))
+                        // No .accessibilityLabel here: on selectable text it made SwiftUI resolve the label
+                        // through itself forever once the tab was shown again, and an accessibility read
+                        // (a computer-use agent) crashed the app (0.9.1). tests/test_accessibility.sh.
+                        .textSelection(.enabled)
+                        Text("DOUBAO_RESOURCE_ID is optional.").settingsNote()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
                 }
             } footer: {
-                Text("DOUBAO_RESOURCE_ID is optional. Keys saved above are used first; they are kept in your macOS login Keychain (item \"Sonic Boom\"), never in files or logs.")
-                    .font(.body).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text("Keys saved above are used first. They are kept in your macOS login Keychain (item \"Sonic Boom\"), never in files or logs.")
+                    .settingsNote()
             }
         }
-        .formStyle(.grouped)
-        .frame(width: 540)
-        .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             if drafts.doubaoResourceID.isEmpty {
                 drafts.doubaoResourceID = model.savedValue(Credentials.doubaoResourceID) ?? ""
@@ -140,9 +111,10 @@ struct ProvidersSettings: View {
         return HStack {
             Text(title)
             Spacer()
-            Text("Key: \(source.label)")
-                .font(.caption)
+            Text(source == .saved ? "Saved" : source == .shell ? "From your shell" : "No key")
+                .font(.callout)
                 .foregroundStyle(source == .none ? Color.orange : Color.secondary)
+                .help("Key: \(source.label)")
                 .accessibilityLabel("\(title) key: \(source.label)")
         }
     }
@@ -191,14 +163,15 @@ struct ProvidersSettings: View {
                         .accessibilityLabel("Test \(tested.label)")
                         .help("Speaks a short line with \(tested.label).")
                 }
-                Button("Remove Saved \(engine.provider) Key") { Task { await model.saveKeys(engine, [:]) } }
+                Spacer()
+                Button("Remove") { Task { await model.saveKeys(engine, [:]) } }
                     .disabled(model.keySource(engine) != .saved)
                     .help("Removes the \(engine.provider) key saved in Settings. Keys in your shell files are untouched.")
-                Spacer()
+                    .accessibilityLabel("Remove saved \(engine.provider) key")
             }
             ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
                 Text(message.text)
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(message.isError ? Color.red : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -324,20 +297,15 @@ struct VoicesSettings: View {
                     VStack(alignment: .leading, spacing: 4) {
                         if engine == .doubao {
                             Text(Doubao3Engine.voiceHint)
-                                .font(.caption).foregroundStyle(.orange)
+                                .font(.callout).foregroundStyle(.orange)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Text(footer(engine))
-                            .font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .settingsNote()
                     }
                 }
             }
         }
-        .formStyle(.grouped)
-        // A fixed height that scrolls, rather than one that grows with the lists and can run off
-        // the screen (0.8.0).
-        .frame(width: 540, height: 620)
         .task { await model.checkElevenLabsVoices() }
     }
 
@@ -470,9 +438,6 @@ struct GeneralSettings: View {
         Form {
             boomSection
         }
-        .formStyle(.grouped)
-        .frame(width: 540)
-        .fixedSize(horizontal: false, vertical: true)
         .onAppear { model.refreshBoomLink() }
         .task { await model.refreshBoomOnPath() }
         // Back from Terminal, perhaps after running the command shown here.
@@ -535,8 +500,7 @@ struct GeneralSettings: View {
             Text("boom command")
         } footer: {
             Text("boom speaks from Terminal and agents: boom \"Done!\". It is a link at \(model.boomLinkPath) to this app.")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .settingsNote()
         }
     }
 
@@ -548,145 +512,5 @@ struct GeneralSettings: View {
         case .gone(let target): return "Points at a copy that's no longer there: \(target)"
         case .foreign: return "\(model.boomLinkPath) belongs to something else; left alone."
         }
-    }
-}
-
-/// Settings ▸ Updates (0.8.0): the update check (0.5.1, moved from General) and the latest
-/// releases' notes, like the changelog on GitHub.
-struct UpdatesSettings: View {
-    @EnvironmentObject private var model: BoomModel
-
-    var body: some View {
-        Form {
-            Section {
-                // Shows what's in effect: off while SONIC_BOOM_NO_UPDATE_CHECK is set, with the saved
-                // choice kept for when it's removed (0.9.1, R2-11).
-                Toggle("Check for updates once a day",
-                       isOn: Binding(get: { model.updatesEnabled }, set: { model.checkForUpdates = $0 }))
-                    .disabled(model.updatesOffByEnvironment)
-                    .accessibilityLabel("Check for updates once a day")
-                HStack {
-                    Button("Check Now") { Task { await model.checkNowFromSettings() } }
-                        .disabled(model.isCheckingForUpdates)
-                    if model.isCheckingForUpdates {
-                        ProgressView().controlSize(.small)
-                    }
-                    if let message = model.updateCheckMessage {
-                        Text(message)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                }
-                if model.updatesInApp, let v = Updates.available(model.updateCache, current: model.currentVersion) {
-                    HStack {
-                        Button("Update Now") { Task { await model.updateNow() } }
-                            .disabled(model.isUpdating || model.isTemporaryLocation)
-                            .help("Downloads \(v), checks its signature, and restarts Sonic Boom.")
-                        if model.isUpdating { ProgressView().controlSize(.small) }
-                        Text(model.updateProgress ?? "Sonic Boom \(v) is available.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                } else if model.updatesInApp, let progress = model.updateProgress {
-                    Text(progress).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-                LabeledContent("Installed version", value: model.currentVersion)
-                LabeledContent("Last checked", value: lastChecked)
-            } header: {
-                Text("Updates")
-            } footer: {
-                Text(footer)
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            notesSection
-        }
-        .formStyle(.grouped)
-        .frame(width: 540)
-        .fixedSize(horizontal: false, vertical: true)
-        .task { await model.loadReleaseNotes() }
-    }
-
-    private var notesSection: some View {
-        Section {
-            if model.releaseNotes.isEmpty {
-                HStack {
-                    if model.releaseNotesLoading { ProgressView().controlSize(.small) }
-                    Text(model.releaseNotesError ?? (model.releaseNotesLoading ? "Loading…" : ""))
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        ForEach(model.releaseNotes) { release in releaseView(release) }
-                        Text("Showing the last \(model.releaseNotes.count) release\(model.releaseNotes.count == 1 ? "" : "s")")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .padding(.vertical, 4)
-                }
-                .frame(height: 300)
-                if let error = model.releaseNotesError {
-                    Text(error).font(.caption).foregroundStyle(.orange)
-                }
-            }
-            HStack {
-                Spacer()
-                Button("Refresh") { Task { await model.loadReleaseNotes(force: true) } }
-                    .disabled(model.releaseNotesLoading)
-                Button("Releases") { NSWorkspace.shared.open(URL(string: ReleaseNotes.releasesPage)!) }
-                    .help("Opens the Releases page on GitHub.")
-                Spacer()
-            }
-        } header: {
-            Text("Release Notes")
-        }
-    }
-
-    private func releaseView(_ release: ReleaseNotes.Release) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                VStack { Divider() }
-                Text(release.version + (release.version == model.currentVersion ? " (installed)" : ""))
-                    .font(.headline).foregroundStyle(.secondary)
-                    .fixedSize()
-                VStack { Divider() }
-            }
-            ForEach(Array(ReleaseNotes.blocks(release.notes).enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .heading(let text):
-                    Text(text).font(.headline).padding(.top, 4)
-                case .bullet(let text):
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("•")
-                        Text(ReleaseNotes.inline(text)).fixedSize(horizontal: false, vertical: true)
-                    }
-                case .paragraph(let text):
-                    Text(ReleaseNotes.inline(text)).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .font(.callout)
-            .textSelection(.enabled)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Sonic Boom \(release.version) release notes")
-    }
-
-    private var lastChecked: String {
-        guard let date = model.updateCache.lastChecked else { return "Never" }
-        return date.formatted(date: .abbreviated, time: .shortened)
-    }
-
-    private var footer: String {
-        if model.updatesOffByEnvironment {
-            return "Turned off by \(Updates.offVariable) in your environment. Check Now still works."
-        }
-        let how = model.updatesInApp
-            ? "update with Update Now (or \(BoomModel.updateCommand) in Terminal)."
-            : "this copy was built from source, so update it by running \(BoomModel.updateCommand) in Terminal."
-        return "Sonic Boom asks GitHub for the latest release, nothing else is sent. When there's a newer one, "
-            + "the window and boom tell you; " + how
     }
 }

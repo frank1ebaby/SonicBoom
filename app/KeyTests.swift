@@ -1,4 +1,4 @@
-// Which Test in Settings ▸ TTS API Providers may show its result (0.10.1, R3-03).
+// Which Test in Settings ▸ API Providers may show its result (0.10.1, R3-03).
 
 import Foundation
 

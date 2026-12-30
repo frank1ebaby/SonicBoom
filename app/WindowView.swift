@@ -178,7 +178,7 @@ struct ContentView: View {
         switch engine {
         case .doubao: return base + current + "\n\n" + Doubao3Engine.voiceHint
         case .cloud: return base + current + "\n\n" + Doubao3Engine.legacyHint
-        case .elevenlabs: return base + current + "\n\nUse a voice from your own ElevenLabs account (My Voices). Free accounts can't use Voice Library voices through the API. The model is chosen in Settings ▸ TTS API Providers."
+        case .elevenlabs: return base + current + "\n\nUse a voice from your own ElevenLabs account (My Voices). Free accounts can't use Voice Library voices through the API. The model is chosen in Settings ▸ API Providers."
         default: return base + current
         }
     }

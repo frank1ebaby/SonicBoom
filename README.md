@@ -75,7 +75,7 @@ scripts/install.sh
 
 ## Set up a cloud voice
 
-1. Open **Sonic Boom ▸ Settings… ▸ TTS API Providers**.
+1. Open **Sonic Boom ▸ Settings… ▸ API Providers**.
 2. Paste your API key, then click **Save** and **Test**.
 3. Pick the engine and a voice in the main window.
 
