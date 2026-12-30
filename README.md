@@ -1,15 +1,40 @@
+<div align="center">
+
+<img src="docs/icon.png" width="128" alt="Sonic Boom icon">
+
 # Sonic Boom
 
 **Make your agents talk.**
 
-Sonic Boom is a mini-app that lets your computer-use agents talk to you. An agent types into its
-window and presses Enter, and the reply is spoken out loud. It's particularly handy and blazing
-fast paired with [Skydive](https://openai.com/index/meet-skydive/).
+[**Download**](https://github.com/frank1ebaby/SonicBoom/releases/latest)
+
+</div>
+
+Sonic Boom is a free, open-source mini-app that lets your AI agents talk to you: they send their
+reply, and it's spoken out loud. Computer-use agents use its window, and agents that work in a
+terminal use its command, `boom`.
+
+## Table of Contents
+
+[How it works](#how-it-works) |
+[APIs](#apis) |
+[Installation](#installation) |
+[Set up a cloud voice](#set-up-a-cloud-voice) |
+[Making your agent talk](#making-your-agent-talk) |
+[Agent skill](skills/boom) |
+[FAQ](docs/FAQ.md) |
+[Changelog](CHANGELOG.md) |
+[Issues](https://github.com/frank1ebaby/SonicBoom/issues) |
+[License](#license)
+
+## How it works
+
+An agent types into the window and presses Enter. It's particularly handy and blazing fast paired
+with [Skydive](https://openai.com/index/meet-skydive/).
 
 <img src="docs/app-interface.png" width="656" alt="The Sonic Boom window">
 
-Sonic Boom also comes with a command, `boom`, so harness agents (Claude Code, Codex, Antigravity,
-DeepSeek Harness, Hermes) can talk too:
+With `boom`, harness agents (Claude Code, Codex, Antigravity, DeepSeek Harness, Hermes) can talk too:
 
 ```bash
 boom "Morning! I've sorted your inbox and flagged three emails that need a reply."
@@ -83,13 +108,23 @@ Keys are kept in your macOS Keychain, never in a file.
 
 ## Making your agent talk
 
-The general approach is to set up a **stop hook** in your agent harness that sends the agent's
-final reply to `boom`, and to tell your agent it's talking, not writing. The FAQ has
-[how to set up the hook](docs/FAQ.md#how-do-i-make-my-agent-speak-every-reply) and
-[tips on how agents should talk](docs/FAQ.md#how-should-my-agent-talk-when-its-being-heard).
+There are two ways to use `boom`, and one for computer-use agents.
 
-For computer-use agents, tell them to use the Sonic Boom window: type the reply, press Enter.
-**Compact and Pin** keeps the window small and always in view.
+**Speak every reply, with a hook (recommended).** Set up a **stop hook** in your agent harness that
+sends the agent's final reply to `boom`. You hear every reply, and the agent doesn't have to remember
+anything. This is the most tested approach. The FAQ has
+[how to set up the hook](docs/FAQ.md#how-do-i-make-my-agent-speak-every-reply).
+
+**Let the agent decide.** `boom` is an ordinary command, so an agent can call it like any other tool,
+whenever it has something to say: a quick update halfway through a long task, or a question it needs
+answered. Give it the [skill](skills/boom) so it knows how. This way is less tested, and how often it
+talks is up to the agent.
+
+**Computer-use agents** use the Sonic Boom window: type the reply, press Enter. **Compact and Pin**
+keeps the window small and always in view.
+
+Whichever you choose, tell your agent it's talking, not writing. The FAQ has
+[tips on how agents should talk](docs/FAQ.md#how-should-my-agent-talk-when-its-being-heard).
 
 ## More
 
