@@ -1,4 +1,4 @@
-// Release notes (0.8.0): the latest GitHub Releases' notes, shown in Settings ▸ Updates. Each
+// Release notes (0.8.0): the latest GitHub Releases' notes, shown in Settings ▸ About. Each
 // release's notes are its CHANGELOG.md section (scripts/package.sh writes them). Fetched only when
 // the tab is opened or Refresh is clicked: one GET, nothing sent but the app's version.
 

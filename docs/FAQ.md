@@ -123,7 +123,7 @@ own voice list in Settings ▸ Voices.
    - **Text to Speech: Access**, so Sonic Boom can speak;
    - **Voices: Read**, so Sonic Boom can find your voices and fill in their names when you add
      them. Without it, a voice is saved without a name, and you can type one yourself.
-2. Paste it in **Settings ▸ TTS API Providers ▸ ElevenLabs**, click **Save**, then **Test**.
+2. Paste it in **Settings ▸ API Providers ▸ ElevenLabs**, click **Save**, then **Test**.
 3. Pick **ElevenLabs** in the window. The default voice is **Bella**.
 
 Choose the model in the same Settings block: **Flash v2.5** is the fastest and costs half as
@@ -265,7 +265,7 @@ shows a short bar, and **Sonic Boom ▸ Check for Updates…** checks right away
   fails, nothing changes.
 - **Built yourself:** run `boom --update`. It builds the new release and installs it in place.
 
-Settings and saved keys are kept. **Settings ▸ Updates** shows what's new in the latest releases
+Settings and saved keys are kept. **Settings ▸ About** shows what's new in the latest releases
 (also in [CHANGELOG.md](../CHANGELOG.md)), and turns the daily check off.
 
 ### What leaves my Mac?
@@ -316,6 +316,7 @@ tests/test_shell_env.sh        # reading ~/.zshrc settings
 tests/test_accessibility.sh    # a guard for the 0.9.1 accessibility crash
 tests/test_voice_list.sh       # picking voices with the arrow keys (shows a window)
 tests/test_menu_bar.sh         # the menu bar icon, and closing the window (shows the app)
+tests/test_settings.sh         # every Settings page, in one window size (shows the app)
 ```
 
 Releases are built with `scripts/package.sh`, which signs and zips the tagged version. There are no

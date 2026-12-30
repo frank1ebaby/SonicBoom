@@ -2,7 +2,7 @@
 
 What's new in each version of Sonic Boom, newest first. Downloads are on the
 [Releases](https://github.com/frank1ebaby/SonicBoom/releases) page; Sonic Boom shows the same notes
-in **Settings ▸ Updates**.
+in **Settings ▸ About**.
 
 ## 0.11.0
 
@@ -14,6 +14,8 @@ in **Settings ▸ Updates**.
   **Stop** button and a **Mute** switch.
 - **Closing the window no longer quits Sonic Boom**, so `boom` keeps answering right away. To bring
   the window back, use the menu bar icon or click Sonic Boom in the Dock.
+- **A new Settings window:** the pages are in a sidebar, and the window keeps one size. The new
+  **About** page has the version, updates, release notes, and where to report a bug.
 
 ## 0.10.1 (2026-12-25)
 

@@ -17,7 +17,7 @@ extension BoomModel {
 
     /// How to get a newer version, for messages.
     var howToUpdate: String {
-        updatesInApp ? "Click Update Now in Settings ▸ Updates." : "Run \(Self.updateCommand) in Terminal."
+        updatesInApp ? "Click Update Now in Settings ▸ About." : "Run \(Self.updateCommand) in Terminal."
     }
 
     var updateCacheURL: URL { Updates.cacheURL(home: home) }
@@ -71,7 +71,7 @@ extension BoomModel {
         return result
     }
 
-    /// Settings ▸ General's "Check Now": also brings back a bar that was put off with "Later".
+    /// Settings ▸ About's "Check Now": also brings back a bar that was put off with "Later".
     func checkNowFromSettings() async {
         if case .available(let v) = await checkForUpdatesNow(), updateCache.dismissed == v { undismiss() }
     }
@@ -96,7 +96,7 @@ extension BoomModel {
                 alert.addButton(withTitle: "Copy Command")
                 alert.addButton(withTitle: "OK")
             }
-            alert.addButton(withTitle: "What's New")   // 0.8.0: opens Settings ▸ Updates
+            alert.addButton(withTitle: "What's New")   // 0.8.0: opens Settings ▸ About
         case .failed(let why):
             alert.messageText = "Couldn't check for updates."
             alert.informativeText = why.prefix(1).uppercased() + why.dropFirst() + "."
@@ -104,7 +104,7 @@ extension BoomModel {
         let answer = await Self.show(alert)
         guard case .available = result else { return }
         if answer == .alertThirdButtonReturn {
-            openSettings(.updates)
+            openSettings(.about)
             await loadReleaseNotes(force: true)
             return
         }
@@ -112,7 +112,7 @@ extension BoomModel {
         if updatesInApp { await updateNow() } else { copyUpdateCommand() }
     }
 
-    /// Fetches the latest releases' notes for Settings ▸ Updates; once per launch unless `force`.
+    /// Fetches the latest releases' notes for Settings ▸ About; once per launch unless `force`.
     func loadReleaseNotes(force: Bool = false) async {
         guard !releaseNotesLoading, force || releaseNotes.isEmpty else { return }
         releaseNotesLoading = true

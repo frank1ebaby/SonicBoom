@@ -106,13 +106,13 @@ final class BoomModel: ObservableObject {
 
     /// This copy's version (Info.plist).
     let currentVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
-    /// Settings ▸ General: check GitHub for a newer release once a day.
+    /// Settings ▸ About: check GitHub for a newer release once a day.
     @Published var checkForUpdates: Bool {
         didSet { store.update { [checkForUpdates] in $0.checkForUpdates = checkForUpdates } }
     }
     /// What the daily check found and what the person was shown (~/.sonic-boom/update.json).
     @Published var updateCache = Updates.Cache()
-    /// The latest manual check's result, shown in Settings ▸ General.
+    /// The latest manual check's result, shown in Settings ▸ About.
     @Published var updateCheckMessage: String?
     @Published var isCheckingForUpdates = false
     /// How this copy was installed (0.7.0): a release copy updates itself, a self-built one from source.
@@ -125,11 +125,11 @@ final class BoomModel: ObservableObject {
     @Published var boomLinkMessage: String?
     /// "Update Now" (release copies): running, and what it is doing or why it stopped.
     @Published var isUpdating = false
-    /// Settings ▸ Updates' release notes (0.8.0): loaded when the tab opens or on Refresh.
+    /// Settings ▸ About's release notes (0.8.0): loaded when the page opens or on Refresh.
     @Published var releaseNotes: [ReleaseNotes.Release] = []
     @Published var releaseNotesLoading = false
     @Published var releaseNotesError: String?
-    /// The open Settings tab, so "What's New" can open Settings ▸ Updates.
+    /// The open Settings page, so "What's New" can open Settings ▸ About.
     @Published var settingsTab: SettingsTab = .providers
     @Published var updateProgress: String?
 
@@ -453,10 +453,19 @@ final class BoomModel: ObservableObject {
     func attachSettings(_ window: NSWindow) {
         settingsWindow = window
         applyCompact(resize: false)
-        // macOS titles a tabbed Settings window after the open tab; keep it "Settings".
-        window.title = "Settings"
-        settingsTitleWatch = window.observe(\.title, options: [.new]) { window, _ in
-            DispatchQueue.main.async { if window.title != "Settings" { window.title = "Settings" } }
+        // The pages have their own headings and the sidebar reaches the top, so the title bar is
+        // see-through and the title hidden. It still names the window for VoiceOver and agents.
+        window.styleMask.insert(.fullSizeContentView)
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        // Empty, but with one macOS moves the close button in from the corner, onto the sidebar.
+        window.toolbar = NSToolbar()
+        window.toolbarStyle = .unified
+        window.titleVisibility = .hidden
+        // SwiftUI shows the title again on every page change. Hidden at once, not a moment later:
+        // otherwise it flashes.
+        settingsTitleWatch = window.observe(\.titleVisibility) { window, _ in
+            if window.titleVisibility != .hidden { window.titleVisibility = .hidden }
         }
     }
 
