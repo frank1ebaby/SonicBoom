@@ -37,6 +37,11 @@ struct SpokenLine: Identifiable {
     var status: LineStatus
     /// Over the length limit: only the short notice was read (0.8.0).
     var tooLong = false
+    /// The caller's session ID, if it gave one (0.12.0). For programs only, never shown.
+    var session: String?
+
+    /// Who is speaking, for the menu and `boom --status`.
+    var speakerName: String { from ?? (fromCLI ? "boom" : "Sonic Boom window") }
 }
 
 // MARK: - Model
@@ -141,6 +146,21 @@ final class BoomModel: ObservableObject {
     @Published private(set) var speaking: [SpokenLine] = []
     var isSpeaking: Bool { !speaking.isEmpty }
 
+    /// How many sessions the user muted with `boom --mute --session` (0.12.0); kept up to date by a watcher.
+    @Published private(set) var mutedSessionCount = 0
+    private let mutedSessions: MutedSessions
+    private var mutedSessionsWatcher: MutedSessionsWatcher?
+
+    private func countMutedSessions() {
+        let count = mutedSessions.all.count
+        if count != mutedSessionCount { mutedSessionCount = count }
+    }
+
+    func unmuteAllSessions() {
+        do { try mutedSessions.unmuteAll() } catch { setStatus("Couldn't unmute every session: \(error).", error: true) }
+        countMutedSessions()
+    }
+
     func requestFocus() { focusRequest += 1 }
 
     func clearHistory() { lines.removeAll() }
@@ -165,6 +185,7 @@ final class BoomModel: ObservableObject {
                                 .appendingPathComponent("Library"),
                             oldDefaults: .standard, oldDomain: LegacyMigration.oldBundleID).run()
         store = SettingsStore(url: home.settingsURL)
+        mutedSessions = MutedSessions(home: home)
         secrets = KeychainStore(home: home)
         // Engines removed in later versions (e.g. 0.2.1's "local") fall back to the defaults.
         store.update { settings in
@@ -194,6 +215,7 @@ final class BoomModel: ObservableObject {
         controller.onStatus = { [weak self] id, status in self?.lineChanged(id, status) }
         controller.fallbackVoice = { [weak self] text in self?.fallbackSayVoice(for: text) ?? "" }
         startServer()
+        mutedSessionsWatcher = MutedSessionsWatcher(home: home) { [weak self] in self?.countMutedSessions() }
         if store.recoveredFromBadFile {
             setStatus("settings.json couldn't be read; it was kept as settings.json.bad and defaults are in use.",
                       error: true)
@@ -684,6 +706,10 @@ final class BoomModel: ObservableObject {
         switch request.cmd {
         case .speak:
             await waitUntilReady()
+            // `boom` looked before sending, but the user may have muted it since (0.12.0).
+            if let session = request.speaker.flatMap(Caller.session(key:)), mutedSessions.contains(session) {
+                return BoomReply(ok: true, result: "session-muted", update: updateForReply(status: false))
+            }
             let engine = request.engine.flatMap(EngineKind.init(rawValue:)) ?? self.engine
             // `--tone` takes an ID or a voice's name (0.9.0).
             let voice = request.voice.map { resolveVoice($0, for: engine) }
@@ -696,7 +722,12 @@ final class BoomModel: ObservableObject {
             muted = request.cmd == .mute
             return BoomReply(ok: true, muted: muted, update: updateForReply(status: false))
         case .stop:
-            controller.stop(only: request.speaker)   // everyone, unless `--from` named one
+            controller.stop(only: request.speaker)   // everyone, unless one was named
+            // A name also stops sessions that go by it: their key is the session ID (0.12.0).
+            for line in speaking {
+                guard let session = line.session, let name = line.from, request.speaker == Caller.key(name: name) else { continue }
+                controller.stop(only: Caller.key(session: session))
+            }
             return BoomReply(ok: true, update: updateForReply(status: false))
         case .status:
             await waitUntilReady()   // key sources are known once the launch read is done
@@ -705,7 +736,8 @@ final class BoomModel: ObservableObject {
             var names: [String: [String: String]] = [:]
             for engine in Credentials.cloudEngines { names[engine.rawValue] = namedVoices(for: engine) }
             return BoomReply(ok: true, muted: muted, engine: engine.rawValue, voice: voice, keys: keys,
-                             speaking: speaking.count, compact: compact, savedVoices: savedVoices, voiceNames: names,
+                             speaking: speaking.count,
+                             speakers: speaking.map { .init(name: $0.speakerName, session: $0.session) }, compact: compact, savedVoices: savedVoices, voiceNames: names,
                              elevenLabsModel: elevenLabsModel.rawValue, update: updateForReply(status: true))
         }
     }
@@ -743,6 +775,7 @@ final class BoomModel: ObservableObject {
             let shown = voice.isEmpty ? (engine == .say ? "system voice" : engine.defaultVoice) : voice
             var line = SpokenLine(id: id, text: text, engine: engine, voice: shown, fromCLI: caller != nil,
                                   from: caller?.name, status: .speaking)
+            line.session = caller?.session
             line.tooLong = TextCleaner.clean(text).count > SpeechController.maxCharacters
             lines.insert(line, at: 0)
             if lines.count > BoomModel.historyLimit { lines.removeLast(lines.count - BoomModel.historyLimit) }
@@ -877,6 +910,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct SonicBoomApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @ObservedObject private var model = BoomModel.shared
+
+    init() {
+        // macOS mustn't restore which windows were open: after a crash with only Settings open, it
+        // started the app without its window, and nothing could bring that back (0.12.0). The window's
+        // size and place are in settings.json.
+        UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
+    }
 
     var body: some Scene {
         Window("Sonic Boom", id: "main") {

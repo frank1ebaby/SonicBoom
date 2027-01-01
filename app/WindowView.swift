@@ -160,9 +160,24 @@ struct ContentView: View {
                     .accessibilityLabel("Mute")
             }
             note
+            if model.mutedSessionCount > 0 { mutedSessionsRow }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+
+    /// Only while the user has muted sessions with `boom --mute --session` (0.12.0), so none stays
+    /// muted without them knowing.
+    private var mutedSessionsRow: some View {
+        let count = model.mutedSessionCount
+        return HStack(spacing: 6) {
+            Text("\(count) \(count == 1 ? "session" : "sessions") muted").foregroundStyle(Color.orange)
+            Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
+            Button("Unmute All") { model.unmuteAllSessions() }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Unmute All")
+        }
+        .font(.caption)
     }
 
     /// The Voice field's text: the chosen voice's name (or its ID); typing a name or an ID sets it.

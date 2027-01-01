@@ -123,6 +123,9 @@ talks is up to the agent.
 **Computer-use agents** use the Sonic Boom window: type the reply, press Enter. **Compact and Pin**
 keeps the window small and always in view.
 
+Several agents can talk at once, and you can
+[mute just one of them](docs/FAQ.md#can-i-mute-just-one-agent).
+
 Whichever you choose, tell your agent it's talking, not writing. The FAQ has
 [tips on how agents should talk](docs/FAQ.md#how-should-my-agent-talk-when-its-being-heard).
 

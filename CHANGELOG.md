@@ -4,6 +4,24 @@ What's new in each version of Sonic Boom, newest first. Downloads are on the
 [Releases](https://github.com/frank1ebaby/SonicBoom/releases) page; Sonic Boom shows the same notes
 in **Settings ▸ About**.
 
+## 0.12.0
+
+### What's New
+
+- **Mute one agent:** start an agent with its own session ID, `BOOM_SESSION=<id>`, and
+  `boom --mute --session <id>` silences only that one, until you unmute it. While any are muted, the
+  window says how many, with an **Unmute All** button.
+- **Session IDs also tell agents apart.** Two agents with the same name no longer interrupt each
+  other, and `boom --stop --session <id>` stops just one.
+- `boom --status` says who is speaking, not only how many.
+- For other programs: `boom --engines` lists the engines, and `--json` with `--engines` or `--status`
+  gives the answer as JSON.
+
+### Fixes
+
+- After a crash or Force Quit with only Settings open, Sonic Boom could start without its window and
+  not bring it back.
+
 ## 0.11.0 (2026-12-31)
 
 ### What's New

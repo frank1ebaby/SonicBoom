@@ -27,7 +27,7 @@ enum MenuBarTest {
 
     static func main() {
         signal(SIGPIPE, SIG_IGN)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 40) { print("FAIL timed out"); exit(1) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 55) { print("FAIL timed out"); exit(1) }
         Task { @MainActor in await run() }
         SonicBoomApp.main()
     }
@@ -56,6 +56,10 @@ enum MenuBarTest {
         let model = BoomModel.shared
         _ = await wait { window != nil && button() != nil }
         await model.waitUntilReady()
+        if ProcessInfo.processInfo.environment["SECOND_START"] == "1" {
+            check(window != nil && model.isWindowShown, "the window opens again after a crash with only Settings open")
+            return finish()
+        }
         check(window != nil && model.isWindowShown, "the window opens at launch")
         check(says == "Sonic Boom, idle" && button()?.image?.isTemplate == true, "the menu bar icon is there, idle (\(says))")
         check(button()?.toolTip == nil, "no tooltip")
@@ -198,6 +202,7 @@ enum MenuBarTest {
         _ = await wait { window == nil }
         press("Settings…")
         check(await wait { NSApp.windows.contains { $0.isVisible && $0.title == "Settings" } }, "Settings opens without the window")
+        try? await Task.sleep(nanoseconds: 6_000_000_000)   // macOS saves which windows are open
         finish()
     }
 
@@ -229,7 +234,10 @@ SWIFT
 swiftc -parse-as-library -target "$(uname -m)-apple-macos13.0" "$OUT"/src/*.swift -o "$APP/Contents/MacOS/SonicBoom"
 codesign --force -s - "$APP" 2>/dev/null   # its ID was changed above; unsigned, it may open no window
 status=0
-SONIC_BOOM_HOME="$OUT/home" SONIC_BOOM_NO_UPDATE_CHECK=1 "$APP/Contents/MacOS/SonicBoom" | tee "$OUT/log" || status=$?
-# An app that quits when its window closes ends cleanly, but never gets to the summary.
-grep -q ' passed, ' "$OUT/log" || { echo "FAIL the app quit before the checks were done"; exit 1; }
+# The first run ends like a crash, with only Settings open; up to 0.11.0 the next start had no window.
+for second in 0 1; do
+    SECOND_START=$second SONIC_BOOM_HOME="$OUT/home" SONIC_BOOM_NO_UPDATE_CHECK=1 "$APP/Contents/MacOS/SonicBoom" | tee "$OUT/log" || status=$?
+    # An app that quits when its window closes ends cleanly, but never gets to the summary.
+    grep -q ' passed, ' "$OUT/log" || { echo "FAIL the app quit before the checks were done"; exit 1; }
+done
 exit "$status"

@@ -1764,6 +1764,221 @@ func testMigration() {
     try? fm.removeItem(at: root)
 }
 
+// MARK: Sessions (0.12.0)
+
+func testSessions() {
+    section("Sessions")
+    check(SessionID.cleaned("Ab_9-z") == "ab_9-z" && SessionID.cleaned(String(repeating: "a", count: 64)) != nil, "a valid ID, in lowercase")
+    let bad = ["", " ", "../x", "a/b", "a.b", ".", "a b", "a\n", "é", "ａ", "a\0", String(repeating: "a", count: 65)]
+    check(bad.allSatisfy { SessionID.cleaned($0) == nil }, "anything else is refused")
+
+    let p = { (args: [String], env: [String: String]) in try? BoomCLI.parse(args, environment: env) }
+    check(p(["--session", "AB", "hi"], ["BOOM_SESSION": "c"]).map { $0.session == "ab" && $0.sessionFlag } == true, "--session wins over BOOM_SESSION")
+    check(p(["hi"], ["BOOM_SESSION": "C"]).map { $0.session == "c" && !$0.sessionFlag } == true, "BOOM_SESSION")
+    check(p(["hi"], ["BOOM_SESSION": "../x"]).map { $0.session == nil } == true, "a wrong BOOM_SESSION is ignored")
+    check(bad.allSatisfy { id in ["--mute", "--unmute", "--stop", "hi"].allSatisfy { p([$0, "--session", id], ["BOOM_SESSION": "c"]) == nil } },
+          "a wrong --session is an error for every command")
+    check(p(["--mute", "--session"], [:]) == nil, "--session needs a value")
+    check(p(["--engines", "--json"], [:]) != nil && p(["--json", "--status"], [:]) != nil, "--json with --engines and --status")
+    check([["--json"], ["--json", "hi"], ["--json", "--mute"], ["--json", "--dry-run", "hi"]].allSatisfy { p($0, [:]) == nil }, "and with nothing else")
+    check([["--engines", "hi"], ["--engines", "--status"], ["--engines", "--update"], ["--engines", "--dry-run"]].allSatisfy { p($0, [:]) == nil }, "--engines stands alone")
+    check(p(["--engines"], ["BOOM_TTS": "bogus"]) != nil, "--engines helps with a wrong BOOM_TTS")
+
+    func find(_ from: String?, _ session: String?, _ env: [String: String] = [:]) -> Caller {
+        Caller.find(from: from, session: session, environment: env, ancestors: [], folder: "/p") { _ in [] }
+    }
+    let claude = ["CLAUDE_CODE_SESSION_ID": "c1"]
+    check(find("Jarvis", "a").key != find("Jarvis", "b").key, "one name, two sessions: two speakers")
+    check(find("Jarvis", "a", claude).key == find("Ron", "a").key && find(nil, "a", ["CODEX_THREAD_ID": "t"]).key == find("Ron", "a").key,
+          "one session is one speaker, whatever the name or agent")
+    check(find("Jarvis", "a", claude).name == "Jarvis" && find(nil, "a", claude).name == "Claude Code" && find(nil, "a").name == nil,
+          "shown by name, else the agent, else nothing; never the ID")
+    check(find("Jarvis", "a").session == "a" && find("session:a", nil).session == nil && find("Jarvis", nil).session == nil, "a name can't pose as a session")
+
+    let home = SonicBoomHome(root: tempFolder("sessions"))
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    let muted = MutedSessions(home: home)
+    check(muted.all.isEmpty && !muted.contains("a") && (try? muted.unmute("a")) != nil && !FileManager.default.fileExists(atPath: home.mutedURL.path),
+          "nothing muted; looking and unmuting create nothing")
+    check((try? muted.mute("a")) != nil && (try? muted.mute("a")) != nil && muted.contains("a") && !muted.contains("b"), "muting twice is fine")
+    let lock = home.mutedURL.appendingPathComponent("a")
+    check(perms(home.mutedURL) == 0o700 && perms(lock) == 0o600 && (try? Data(contentsOf: lock))?.isEmpty == true, "an empty, private file in a private folder")
+    FileManager.default.createFile(atPath: home.mutedURL.appendingPathComponent(".DS_Store").path, contents: nil)
+    try? muted.mute("b")
+    check(muted.all.sorted() == ["a", "b"], "only sessions are counted")
+    check((try? muted.unmute("a")) != nil && !muted.contains("a") && muted.contains("b"), "unmuting one leaves the other")
+    try? muted.mute("c")
+    check((try? muted.unmuteAll()) != nil && muted.all.isEmpty, "unmuting all")
+    try? FileManager.default.removeItem(at: home.mutedURL)
+    FileManager.default.createFile(atPath: home.mutedURL.path, contents: nil)
+    check((try? muted.mute("d")) == nil && !muted.contains("d"), "a file in the folder's place is an error, not a silent success")
+}
+
+/// The real command against a stand-in app.
+@MainActor
+func testSessionCommands(binary: String) async {
+    section("boom with sessions")
+    let dir = URL(fileURLWithPath: "/tmp/boomse-\(getpid())")
+    try? FileManager.default.removeItem(at: dir)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let got = Recorder()
+    var speakResult = "accepted", stopWorks = true
+    func makeServer() -> BoomServer {
+        BoomServer(path: dir.appendingPathComponent("boom.sock").path) { request in
+            got.add("\(request.cmd.rawValue)|\(request.speaker ?? "-")|\(request.from ?? "-")|\(request.text ?? "-")")
+            switch request.cmd {
+            case .speak: return BoomReply(ok: true, result: speakResult)
+            case .stop: return stopWorks ? BoomReply(ok: true) : BoomReply(ok: false, error: "busy")
+            case .status:
+                return BoomReply(ok: true, muted: false, engine: "deepseek", voice: "tide", keys: ["deepseek": "saved"], speaking: 2,
+                                 speakers: [.init(name: "jarvis \"J\"", session: "a1"), .init(name: "Claude Code", session: nil)], compact: false)
+            default: return BoomReply(ok: true, muted: request.cmd == .mute)
+            }
+        }
+    }
+    var server = makeServer()
+    do { try server.start() } catch { check(false, "server starts: \(error)"); return }
+    let env = ["SONIC_BOOM_HOME": dir.path, "PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory()]
+    func boom(_ args: [String], _ extra: [String: String] = [:], stdin: String? = nil) async -> (code: Int32, out: String, err: String) {
+        let r = await runProcess(binary, ["--cli"] + args, env: env.merging(extra) { $1 }, stdin: stdin)
+        return (r.0, r.1, r.2)
+    }
+    func json(_ text: String) -> NSDictionary? { (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? NSDictionary }
+    let locks = MutedSessions(home: SonicBoomHome(root: dir))
+    let notice = "boom: This session is muted by the user. Nothing was spoken.\n"
+
+    var r = await boom(["--from", "Jarvis", "hi"], ["BOOM_SESSION": "A1"])
+    check(r.code == 0 && got.all.last == "speak|session:a1|Jarvis|hi", "the session decides who it is, the name is shown: \(got.all.last ?? "")")
+    r = await boom(["--session", "a1", "hi"], ["BOOM_SESSION": "zz", "CLAUDE_CODE_SESSION_ID": "c"])
+    check(got.all.last == "speak|session:a1|Claude Code|hi", "--session wins, and the agent is named")
+    r = await boom(["hi"], ["BOOM_SESSION": "../x", "BOOM_FROM": "ron"])
+    check(r.code == 0 && got.all.last == "speak|from:ron|ron|hi", "a wrong BOOM_SESSION changes nothing")
+
+    // Muting.
+    var sent = got.all.count
+    for id in ["../x", "", String(repeating: "a", count: 65), "a b"] {
+        for command in ["--mute", "--unmute", "--stop"] {
+            r = await boom([command, "--session", id])
+            check(r.code == 2 && r.err.contains("--session needs an ID"), "\(command) refuses the ID '\(id.prefix(8))'")
+        }
+    }
+    check(got.all.count == sent && locks.all.isEmpty && !FileManager.default.fileExists(atPath: dir.appendingPathComponent("x").path), "and nobody is muted or stopped")
+    r = await boom(["--mute", "--session", "A1"])
+    check(r.code == 0 && r.out.isEmpty && r.err.isEmpty && locks.all == ["a1"] && got.all.dropFirst(sent).elementsEqual(["stop|session:a1|-|-"]),
+          "muting one session: its file, and only its speech stopped")
+    sent = got.all.count
+    for (args, extra) in [(["hi"], ["BOOM_SESSION": "a1"]), (["--session", "a1", "hi"], [:]), (["--from", "Other", "hi"], ["BOOM_SESSION": "A1"])] {
+        r = await boom(args, extra)
+        check(r.code == 3 && r.err == notice && r.out.isEmpty, "muted: code 3 and the message (\(args))")
+    }
+    r = await boom([], ["BOOM_SESSION": "a1"], stdin: "piped")
+    check(r.code == 3 && r.err == notice && got.all.count == sent, "piped text too, and nothing was sent")
+    check(!notice.contains("unmute"), "the message doesn't say how to unmute")
+    r = await boom(["--from", "x", "hi"], ["BOOM_SESSION": "b2"])
+    check(r.code == 0 && got.all.last == "speak|session:b2|x|hi", "another session still speaks")
+    r = await boom(["hi"])
+    check(r.code == 0, "and so does a caller without one")
+
+    // Everyone's mute and a session's are separate.
+    r = await boom(["--unmute"], ["BOOM_SESSION": "a1"])
+    check(got.all.last == "unmute|-|-|-" && locks.all == ["a1"], "plain --unmute is for everyone and leaves the session muted")
+    r = await boom(["--mute"], ["BOOM_SESSION": "b2"])
+    check(got.all.last == "mute|-|-|-" && locks.all == ["a1"], "plain --mute is for everyone, whatever BOOM_SESSION says")
+    r = await boom(["--stop"], ["BOOM_SESSION": "b2"])
+    check(got.all.last == "stop|-|-|-", "plain --stop too")
+    r = await boom(["--stop", "--session", "B2", "--from", "x"])
+    check(r.code == 0 && got.all.last == "stop|session:b2|-|-", "--stop --session stops that session")
+    r = await boom(["--stop", "--from", "Jarvis"], ["BOOM_SESSION": "b2"])
+    check(got.all.last == "stop|from:jarvis|-|-", "--stop --from still goes by name")
+    for args in [["--status"], ["--dry-run", "hi"], ["--version"], ["--help"], ["--stop"]] {
+        r = await boom(args, ["BOOM_SESSION": "a1"])
+        check(r.code == 0, "a muted session can still use \(args[0])")
+        check(!r.out.contains("a1") && !r.err.contains("a1"), "and sees no ID")
+    }
+    sent = got.all.count
+    r = await boom(["--unmute", "--session", "a1"])
+    check(r.code == 0 && locks.all.isEmpty && got.all.count == sent, "unmuting one session needs no app")
+    r = await boom(["--unmute", "--session", "a1"])
+    check(r.code == 0, "twice is fine")
+    r = await boom(["--from", "x", "hi"], ["BOOM_SESSION": "a1"])
+    check(r.code == 0 && got.all.last == "speak|session:a1|x|hi", "it speaks again")
+    stopWorks = false
+    r = await boom(["--mute", "--session", "a1"])
+    check(r.code == 1 && locks.all == ["a1"] && r.err.contains("is muted, but"), "speech that couldn't be stopped is reported; the session stays muted")
+    stopWorks = true
+    _ = await boom(["--unmute", "--session", "a1"])
+    speakResult = "session-muted"
+    r = await boom(["hi"], ["BOOM_SESSION": "a1"])
+    check(r.code == 3 && r.err == notice, "muted while the message was on its way: the same answer")
+    speakResult = "accepted"
+
+    // Interactive: the lock is looked for before every line.
+    var main: Int32 = -1, side: Int32 = -1
+    if openpty(&main, &side, nil, nil, nil) == 0 {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: binary)
+        p.arguments = ["--cli", "--session", "a1"]
+        p.environment = env
+        p.standardInput = FileHandle(fileDescriptor: side, closeOnDealloc: false)
+        let err = Pipe()
+        p.standardOutput = Pipe()
+        p.standardError = err
+        try? p.run()
+        func type(_ text: String) async {
+            _ = BoomSocket.writeAll(main, Data(text.utf8))
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
+        sent = got.all.count
+        await type("one\n")
+        try? locks.mute("a1")
+        await type("two\n")
+        try? locks.unmute("a1")
+        await type("three\n")
+        await type("\u{4}")
+        await Task.detached { p.waitUntilExit() }.value
+        let said = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        check(got.all.dropFirst(sent).map { $0.components(separatedBy: "|")[3] } == ["one", "three"] && said.contains(notice) && p.terminationStatus == 0,
+              "typed lines: only the muted one is held back (\(got.all.dropFirst(sent)))")
+        close(main); close(side)
+    } else { check(false, "a terminal for the interactive test") }
+
+    // Who is speaking, and the answers for programs.
+    r = await boom(["--status"])
+    check(r.out.contains("\nspeaking: 2 (jarvis \"J\", Claude Code)\n") && !r.out.contains("a1"), "--status names the speakers, without IDs")
+    check(!r.out.contains("muted sessions"), "and says nothing about sessions while none is muted")
+    try? locks.mute("a1"); try? locks.mute("b2")
+    r = await boom(["--status"])
+    check(r.out.contains("\nmuted sessions: 2\n"), "it says how many are muted")
+    r = await boom(["--status", "--json"])
+    check(r.code == 0 && json(r.out) == ["running": true, "engine": "deepseek", "voice": "tide", "muted": false, "mutedSessions": 2,
+                                         "speakers": [["name": "jarvis \"J\"", "session": "a1"], ["name": "Claude Code"]]] as NSDictionary,
+          "--status --json: \(r.out)")
+    let engines = await boom(["--engines"]), list = await boom(["--engines", "--json"])
+    let expected = EngineKind.allCases.map { ["id": $0.rawValue, "name": $0.label] }
+    check(list.code == 0 && json(list.out) == ["engines": expected] as NSDictionary, "--engines --json matches the engines: \(list.out)")
+    let rows = engines.out.split(separator: "\n").map(String.init)
+    check(rows.count == expected.count && zip(rows, EngineKind.allCases).allSatisfy { $0.hasPrefix("\($1.rawValue) ") && $0.hasSuffix(" \($1.label)") }, "--engines, for people")
+
+    // Without the app.
+    server.stop()
+    r = await boom(["--status", "--json"])
+    check(r.code == 0 && r.out == "{\"running\":false}\n" && r.err.isEmpty, "the app isn't running: \(r.out)")
+    r = await boom(["hi"], ["BOOM_SESSION": "a1"])
+    check(r.code == 3 && r.err == notice, "still muted with the app closed")
+    r = await boom(["--mute", "--session", "c3"])
+    check(r.code == 0 && locks.contains("c3") && r.err.isEmpty, "muting works with the app closed")
+    r = await boom(["--unmute", "--session", "c3"])
+    check(r.code == 0 && !locks.contains("c3"), "and unmuting")
+    r = await boom(["--engines", "--json"])
+    check(r.code == 0 && r.out == list.out, "the engines too")
+    server = makeServer()
+    try? server.start()
+    sent = got.all.count
+    r = await boom(["hi"], ["BOOM_SESSION": "a1"])
+    check(r.code == 3 && got.all.count == sent, "and after a restart")
+    server.stop()
+}
+
 @main
 struct EngineTests {
     static func main() async {
@@ -1798,8 +2013,9 @@ struct EngineTests {
         await testController()
         await testSpeakTogether()
         testCaller()
+        testSessions()
         if binary.isEmpty { print("(skipping socket tests: no binary given)") }
-        else { await testSocketAndBinary(binary: binary); await testStopOneSpeaker(binary: binary) }
+        else { await testSocketAndBinary(binary: binary); await testStopOneSpeaker(binary: binary); await testSessionCommands(binary: binary) }
         await testConnectionLimit()
         print(failures == 0 ? "PASS: \(checks) checks" : "FAILED: \(failures) of \(checks) checks")
         exit(failures == 0 ? 0 : 1)

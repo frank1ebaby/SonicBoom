@@ -19,8 +19,11 @@
 
 **Using it**
 - [What can the window do?](#what-can-the-window-do)
+- [Why is Sonic Boom still running after I close its window?](#why-is-sonic-boom-still-running-after-i-close-its-window)
 - [What can `boom` do?](#what-can-boom-do)
 - [Can several agents speak at once?](#can-several-agents-speak-at-once)
+- [Can I mute just one agent?](#can-i-mute-just-one-agent)
+- [Can I use `boom` from my own program?](#can-i-use-boom-from-my-own-program)
 - [How do I make my agent speak every reply?](#how-do-i-make-my-agent-speak-every-reply)
 - [How should my agent talk when it's being heard?](#how-should-my-agent-talk-when-its-being-heard)
 - [My agent's replies are full of markdown and code. Will that sound odd?](#my-agents-replies-are-full-of-markdown-and-code-will-that-sound-odd)
@@ -192,9 +195,11 @@ window back. If macOS **Reduce Motion** is on, the bars don't bounce.
 boom "Hello"                       # speak
 echo "Hello" | boom                # speak what's piped in
 boom --tts deepseek --tone Tide "Hello"   # pick the engine and voice (by name or ID)
-boom --status                      # engine, voice, mute, where each key comes from
+boom --status                      # engine, voice, mute, who is speaking, where each key comes from
+boom --engines                     # the engines for --tts
 boom --mute | --unmute | --stop    # for everyone
 boom --stop --from jarvis          # stop one agent; the others keep talking
+boom --mute --session blue         # mute one agent, if it has a session ID (see below)
 boom --help                        # everything else
 ```
 
@@ -213,6 +218,41 @@ message interrupts only the same agent's older one. **Stop** and **Mute** silenc
 - **Agents that type in the window** share its text box, so they do interrupt each other.
 - **Cloud voices** may limit how many messages run at once. The provider sets that limit; a message
   over it is spoken with the macOS voice instead.
+
+### Can I mute just one agent?
+
+Yes, if it was started with a session ID. That's any name you like of up to 64 letters, digits, `-`
+and `_`, set before the agent starts:
+
+```bash
+BOOM_SESSION=blue claude           # everything this agent says belongs to session "blue"
+boom --mute --session blue         # only this one goes quiet
+boom --unmute --session blue       # it can speak again
+boom --stop --session blue         # just stop what it's saying now
+```
+
+- **It stays muted until you unmute it**, also after Sonic Boom or your Mac restarts. While any
+  sessions are muted, the window says how many, with an **Unmute All** button.
+- **Mute** in the window, and `boom --mute` without an ID, are separate: they're for everyone and
+  leave single sessions as they are.
+- **An ID also tells agents apart.** Two agents with the same `--from` name but different IDs speak
+  at the same time. Sonic Boom shows the name, never the ID.
+- It isn't a lock: an agent that can run commands could also unmute itself.
+
+### Can I use `boom` from my own program?
+
+Yes. Give each agent or task its own `--session` ID (see above), and read the answers as JSON:
+
+```bash
+boom --engines --json              # {"engines":[{"id":"doubao","name":"Doubao"}, …]}
+boom --status --json               # {"running":true,"engine":"say","muted":false,"mutedSessions":0,"speakers":[…], …}
+```
+
+`--status --json` never opens Sonic Boom: if it isn't running, the answer is `{"running":false}`. It
+never includes what is being said, or a key. New fields may be added later; existing ones keep their
+meaning.
+
+Exit codes: `0` ok, `1` error, `2` wrong options, `3` muted (everyone, or this session).
 
 ### How do I make my agent speak every reply?
 
@@ -317,6 +357,7 @@ tests/test_accessibility.sh    # a guard for the 0.9.1 accessibility crash
 tests/test_voice_list.sh       # picking voices with the arrow keys (shows a window)
 tests/test_menu_bar.sh         # the menu bar icon, and closing the window (shows the app)
 tests/test_settings.sh         # every Settings page, in one window size (shows the app)
+tests/test_sessions.sh         # several sessions at once, and muting one (shows the app)
 ```
 
 Releases are built with `scripts/package.sh`, which signs and zips the tagged version. There are no
