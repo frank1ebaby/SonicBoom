@@ -30,7 +30,7 @@ extension BoomModel {
         if speaking.count > 1 {
             let shown = speaking.suffix(MenuStatus.speakersShown)
             return MenuStatus(title: "\(speaking.count) speaking at once",
-                              speakers: shown.map { .init(id: $0.id, name: $0.from ?? ($0.fromCLI ? "boom" : "Sonic Boom window"),
+                              speakers: shown.map { .init(id: $0.id, name: $0.speakerName,
                                                           detail: engineAndVoice($0.engine, $0.voice)) },
                               moreSpeakers: speaking.count - shown.count)
         }

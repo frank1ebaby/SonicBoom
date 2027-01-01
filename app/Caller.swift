@@ -15,6 +15,16 @@ struct Caller: Equatable {
     /// Shown beside the message in Recent, when known.
     let name: String?
 
+    /// The session ID this caller was given (`--session`, BOOM_SESSION), if any (0.12.0).
+    var session: String? { Self.session(key: key) }
+
+    static func session(key: String) -> String? {
+        key.hasPrefix(sessionPrefix) ? String(key.dropFirst(sessionPrefix.count)) : nil
+    }
+    private static let sessionPrefix = "session:"
+    static func key(session: String) -> String { sessionPrefix + session }
+    static func key(name: String) -> String { "from:\(name.lowercased())" }
+
     /// One process above `boom`.
     struct Process: Equatable {
         let pid: Int32
@@ -23,17 +33,22 @@ struct Caller: Equatable {
         let terminal: Int32?
     }
 
-    static func find(from: String?, environment env: [String: String]) -> Caller {
-        find(from: from, environment: env, ancestors: ancestors(),
+    static func find(from: String?, session: String? = nil, environment env: [String: String]) -> Caller {
+        find(from: from, session: session, environment: env, ancestors: ancestors(),
              folder: FileManager.default.currentDirectoryPath, arguments: arguments)
     }
 
-    /// In order: the name given with `--from`; the agent's own session ID; the terminal tab; the
+    /// A session ID alone decides who the speaker is; the name is still found out, to show it: the ID
+    /// never is (0.12.0). Without one, in order: the name given with `--from`; the agent's own session ID; the terminal tab; the
     /// program that called, with its folder (one app can run several agents).
-    static func find(from: String?, environment env: [String: String], ancestors: [Process], folder: String,
-                     arguments: (Int32) -> [String]) -> Caller {
+    static func find(from: String?, session: String? = nil, environment env: [String: String], ancestors: [Process],
+                     folder: String, arguments: (Int32) -> [String]) -> Caller {
+        if let session {
+            let name = find(from: from, environment: env, ancestors: ancestors, folder: folder, arguments: arguments).name
+            return Caller(key: key(session: session), name: name)
+        }
         if let name = from.flatMap(VoiceNames.cleaned) {
-            return Caller(key: "from:\(name.lowercased())", name: name)
+            return Caller(key: key(name: name), name: name)
         }
         func value(_ name: String) -> String? { env[name].flatMap { $0.isEmpty ? nil : $0 } }
         // One agent can start another, which then inherits its variables: use every ID there is.

@@ -24,8 +24,9 @@ struct BoomReply: Codable, Equatable {
     var error: String?
     /// Where each cloud engine's key comes from ("saved", "shell", "none"); never the key.
     var keys: [String: String]?
-    /// How many are speaking right now (0.10.0).
+    /// How many are speaking right now (0.10.0), and who, oldest first (0.12.0).
     var speaking: Int?
+    var speakers: [Speaker]?
     /// Whether Compact and Pin is on (set in the window only).
     var compact: Bool?
     /// Voice IDs saved in Settings ▸ Voices, per cloud engine (0.4.0).
@@ -37,6 +38,11 @@ struct BoomReply: Codable, Equatable {
     /// A newer Sonic Boom release (0.5.1). Always set on a status reply while one is available; on
     /// other replies only once per version, so `boom` announces it once.
     var update: String?
+
+    struct Speaker: Codable, Equatable {
+        var name: String
+        var session: String?
+    }
 }
 
 enum BoomSocket {

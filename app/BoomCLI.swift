@@ -28,12 +28,20 @@ enum BoomCLI {
                        Default: BOOM_TONE, else the voice set in the app window.
       --from <name>    who is speaking, e.g. --from jarvis. Only needed if Sonic Boom
                        mixes up two agents. Default: BOOM_FROM, else found out by itself.
-      --mute           mute Sonic Boom (stops everyone)
-      --unmute         unmute Sonic Boom
-      --stop           stop everyone who is speaking. With --from <name>, stop only
-                       that speaker (BOOM_FROM doesn't count here).
-      --status         show engine, voice, mute, compact mode, where each key comes from
-                       and the voices saved in Settings ▸ Voices
+      --session <id>   an ID for programs that run several agents: whoever has the same
+                       ID is one speaker, whatever its name. \(SessionID.rule).
+                       Never shown. Default: BOOM_SESSION.
+      --mute           mute Sonic Boom (stops everyone). With --session <id>, mute only
+                       that session, until it's unmuted; works without the app.
+      --unmute         unmute Sonic Boom. With --session <id>, only that session
+      --stop           stop everyone who is speaking. With --from <name> or
+                       --session <id>, stop only that speaker (BOOM_FROM and
+                       BOOM_SESSION don't count for these three).
+      --status         show engine, voice, mute, who is speaking, compact mode, where each
+                       key comes from and the voices saved in Settings ▸ Voices
+      --engines        list the engines for --tts; works without the app
+      --json           with --engines or --status: print JSON, for programs. --status
+                       then doesn't open the app
       --dry-run        print the engine, voice, caller and cleaned text; speak nothing
       --version        show the Sonic Boom version
       --update         install the latest Sonic Boom release (keeps settings and keys)
@@ -51,6 +59,12 @@ enum BoomCLI {
         var from: String?
         /// `from` was given with `--from`, not BOOM_FROM: only then does it narrow `--stop`.
         var fromFlag = false
+        /// A valid session ID, and whether it was given with `--session`: only then does it narrow
+        /// `--mute`, `--unmute` and `--stop` (0.12.0).
+        var session: String?
+        var sessionFlag = false
+        var engines = false
+        var json = false
         var command: BoomRequest.Command = .speak
         var dryRun = false
         var help = false
@@ -66,6 +80,7 @@ enum BoomCLI {
         options.engine = env["BOOM_TTS"].flatMap { $0.isEmpty ? nil : $0 }
         options.voice = env["BOOM_TONE"].flatMap { $0.isEmpty ? nil : $0 }
         options.from = env["BOOM_FROM"].flatMap { $0.isEmpty ? nil : $0 }
+        options.session = env["BOOM_SESSION"].flatMap(SessionID.cleaned)
         var i = 0
         var onlyWords = false
         func value(_ flag: String) throws -> String {
@@ -88,6 +103,15 @@ enum BoomCLI {
             case "--from":
                 options.from = try value(arg)
                 options.fromFlag = true
+            case "--session":
+                // Never ignored: a script's mistake must not mute or stop everyone.
+                guard let id = SessionID.cleaned(try value(arg)) else {
+                    throw ParseError.message("--session needs an ID of \(SessionID.rule)")
+                }
+                options.session = id
+                options.sessionFlag = true
+            case "--engines": options.engines = true
+            case "--json": options.json = true
             case "--mute": try setCommand(.mute)
             case "--unmute": try setCommand(.unmute)
             case "--stop": try setCommand(.stop)
@@ -104,11 +128,17 @@ enum BoomCLI {
             }
             i += 1
         }
-        if let engine = options.engine, EngineKind(rawValue: engine) == nil {
+        if !options.engines, let engine = options.engine, EngineKind(rawValue: engine) == nil {
             throw ParseError.message("unknown engine '\(engine)' (doubao, cloud, deepseek, elevenlabs, say)")
         }
         if options.update && (options.command != .speak || !options.words.isEmpty || options.dryRun) {
             throw ParseError.message("--update takes no text and no other command")
+        }
+        if options.engines && (options.command != .speak || !options.words.isEmpty || options.dryRun || options.update) {
+            throw ParseError.message("--engines takes no text and no other command")
+        }
+        if options.json && !options.engines && options.command != .status {
+            throw ParseError.message("--json only works with --engines and --status")
         }
         // A script passing an empty name by mistake must not silence everyone.
         if options.command == .stop, options.fromFlag, VoiceNames.cleaned(options.from ?? "") == nil {
@@ -137,9 +167,16 @@ enum BoomCLI {
         }
         if options.update { return BoomUpdate.run(environment: env) }
 
+        if options.engines { return listEngines(json: options.json) }
+        if options.command == .status, options.json { return statusJSON(env: env) }
+        let session = options.sessionFlag ? options.session : nil
+        if let session, options.command == .mute || options.command == .unmute {
+            return setMuted(session, options.command == .mute, env: env)
+        }
+
         if options.command != .speak {
-            let only = options.command == .stop && options.fromFlag
-                ? Caller.find(from: options.from, environment: env).key : nil
+            let only = options.command == .stop && (options.fromFlag || session != nil)
+                ? Caller.find(from: options.from, session: session, environment: env).key : nil
             return send(BoomRequest(cmd: options.command, speaker: only), env: env)
         }
 
@@ -167,14 +204,85 @@ enum BoomCLI {
             let cleaned = TextCleaner.clean(text)
             print("engine: \(options.engine ?? "(app setting)")")
             print("voice:  \(options.voice ?? "(app setting)")")
-            print("from:   \(Caller.find(from: options.from, environment: env).name ?? "(this terminal or program)")")
+            print("from:   \(Caller.find(from: options.from, session: options.session, environment: env).name ?? "(this terminal or program)")")
             print("text:   \(cleaned.count > SpeechController.maxCharacters ? SpeechController.tooLongNotice : cleaned)")
             return Exit.ok.rawValue
         }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Exit.ok.rawValue }
-        let caller = Caller.find(from: options.from, environment: env)
+        // Before anything else: a muted session doesn't even open the app (0.12.0).
+        if let session = options.session, mutedSessions(env).contains(session) { return fail(MutedSessions.message, .muted) }
+        let caller = Caller.find(from: options.from, session: options.session, environment: env)
         return send(BoomRequest(cmd: .speak, text: text, engine: options.engine, voice: options.voice,
                                 speaker: caller.key, from: caller.name), env: env)
+    }
+
+    // MARK: Sessions, and answers for programs (0.12.0)
+
+    private static func mutedSessions(_ env: [String: String]) -> MutedSessions {
+        MutedSessions(home: SonicBoomHome(environment: env))
+    }
+
+    /// Mutes or unmutes one session: only its file, without the app. If the app is running, muting
+    /// also stops what the session is saying.
+    private static func setMuted(_ session: String, _ muted: Bool, env: [String: String]) -> Int32 {
+        let sessions = mutedSessions(env)
+        do { try muted ? sessions.mute(session) : sessions.unmute(session) } catch {
+            return fail("couldn't \(muted ? "mute" : "unmute") the session: \(error)", .error)
+        }
+        guard muted else { return Exit.ok.rawValue }
+        do {
+            let reply = try BoomClient.send(BoomRequest(cmd: .stop, speaker: Caller.key(session: session)),
+                                            path: BoomSocket.path(environment: env))
+            guard reply.ok else { throw MutedSessions.Failure(description: reply.error ?? "request failed") }
+        } catch BoomClient.Failure.notRunning {
+            // Nothing to stop.
+        } catch {
+            return fail("the session is muted, but what it was saying may go on: \(error)", .error)
+        }
+        return Exit.ok.rawValue
+    }
+
+    private static func listEngines(json: Bool) -> Int32 {
+        struct Engine: Encodable { let id, name: String }
+        struct Engines: Encodable { let engines: [Engine] }
+        if json { return printJSON(Engines(engines: EngineKind.allCases.map { Engine(id: $0.rawValue, name: $0.label) })) }
+        let width = EngineKind.allCases.map(\.rawValue.count).max() ?? 0
+        for engine in EngineKind.allCases {
+            print(engine.rawValue.padding(toLength: width + 3, withPad: " ", startingAt: 0) + engine.label)
+        }
+        return Exit.ok.rawValue
+    }
+
+    /// Fields may be added later; these keep their meaning.
+    private struct Status: Encodable {
+        var running: Bool
+        var engine: String?
+        var voice: String?
+        var muted: Bool?
+        var mutedSessions: Int?
+        var speakers: [BoomReply.Speaker]?
+    }
+
+    /// Unlike plain `--status`, it never opens the app.
+    private static func statusJSON(env: [String: String]) -> Int32 {
+        do {
+            let reply = try BoomClient.send(BoomRequest(cmd: .status), path: BoomSocket.path(environment: env))
+            guard reply.ok else { return fail(reply.error ?? "request failed", .error) }
+            return printJSON(Status(running: true, engine: reply.engine, voice: reply.voice, muted: reply.muted,
+                                    mutedSessions: mutedSessions(env).all.count, speakers: reply.speakers ?? []))
+        } catch BoomClient.Failure.notRunning {
+            return printJSON(Status(running: false))
+        } catch {
+            return fail("\(error)", .error)
+        }
+    }
+
+    private static func printJSON(_ value: some Encodable) -> Int32 {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(value) else { return fail("couldn't write the answer as JSON", .error) }
+        print(String(decoding: data, as: UTF8.self))
+        return Exit.ok.rawValue
     }
 
     private static func send(_ request: BoomRequest, env: [String: String]) -> Int32 {
@@ -194,6 +302,7 @@ enum BoomCLI {
         switch request.cmd {
         case .speak:
             if reply.result == "muted" { return fail("Sonic Boom is muted (boom --unmute)", .muted) }
+            if reply.result == "session-muted" { return fail(MutedSessions.message, .muted) }
             if reply.result == "busy" {
                 return fail("\(SpeechController.maxTogether) others are already speaking; try again in a moment", .error)
             }
@@ -210,7 +319,10 @@ enum BoomCLI {
             }
             print("voice:  \(reply.voice.flatMap { $0.isEmpty ? nil : shown($0, reply.engine) } ?? "(default)")")
             print("muted:  \(reply.muted == true ? "yes" : "no")")
-            print("speaking: \(reply.speaking ?? 0)")
+            let locks = mutedSessions(env).all.count
+            if locks > 0 { print("muted sessions: \(locks)") }
+            let speakers = reply.speakers ?? []
+            print("speaking: \(reply.speaking ?? 0)\(speakers.isEmpty ? "" : " (\(speakers.map(\.name).joined(separator: ", ")))")")
             print("compact: \(reply.compact == true ? "yes (pinned on top)" : "no")")
             for engine in Credentials.cloudEngines {
                 let source = reply.keys?[engine.rawValue].flatMap(KeySource.init(rawValue:)) ?? .none
