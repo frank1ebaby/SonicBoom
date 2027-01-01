@@ -11,14 +11,12 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var model: BoomModel
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Group {
             if model.compact { compactView } else { full }
         }
         .background(WindowReader { model.attach($0) })
-        .onAppear { model.reopenWindow = { openWindow(id: "main") } }
     }
 
     private var full: some View {
@@ -99,7 +97,7 @@ struct ContentView: View {
 
     /// The text box with its placeholder; shared by the full and compact layouts.
     private var speakBox: some View {
-        SpeakBox(text: $model.draft, focusRequest: model.focusRequest, onSubmit: send)
+        SpeakBox(text: $model.draft, focusRequest: model.focusRequest, selectRequest: model.selectRequest, onSubmit: send)
             .overlay(alignment: .topLeading) {
                 if model.draft.isEmpty {
                     Text("Type and press Enter \u{21A9}\u{FE0E} to speak")
@@ -118,8 +116,8 @@ struct ContentView: View {
     }
 
     private var characterCount: some View {
-        let count = model.draft.count
-        let limit = SpeechController.maxCharacters
+        let count = model.draftLength
+        let limit = model.maxCharacters
         let over = count > limit
         return Text("\(count) / \(limit)")
             .font(.caption.monospacedDigit())
@@ -217,15 +215,15 @@ struct ContentView: View {
     }
 
     private var note: some View {
-        let count = model.draft.count, limit = SpeechController.maxCharacters
+        let count = model.draftLength, limit = model.maxCharacters
         let (text, warn): (String, Bool) =
             model.muted ? ("Muted: nothing will be spoken until Mute is turned off.", true)
             : model.keySource(model.engine) == .none
-                ? ("No \(model.engine.label) key yet: add one in Settings (⌘,). Until then the macOS built-in voice speaks.", true)
+                ? ("No \(model.engine.label) key yet: add one in Settings (⌘,). Until then \(model.cloudFallback ? "the macOS built-in voice speaks" : "nothing is spoken").", true)
             : model.engine != .say && model.voice.trimmingCharacters(in: .whitespaces).isEmpty
                 ? ("Enter a voice ID: pick one from the list or type it.", true)
             : count > limit ? ("Too long: over \(limit) characters, so a short notice will be read instead.", true)
-            : (model.engine.note + (model.engine == .say ? "" : " · falls back to the macOS built-in voice if it fails"), false)
+            : (model.engine.note + (model.engine == .say || !model.cloudFallback ? "" : " · falls back to the macOS built-in voice if it fails"), false)
         return Text(text)
             .font(.caption)
             .foregroundStyle(warn ? Color.orange : Color.secondary)
@@ -387,13 +385,7 @@ struct ContentView: View {
         .padding(.vertical, 8)
     }
 
-    private func send() {
-        let text = model.draft
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        // Without a voice ID nothing is spoken: keep the text so it can be sent once one is set.
-        if model.speak(text) != "no-voice" { model.draft = "" }
-        model.requestFocus()
-    }
+    private func send() { model.speakDraft() }
 }
 
 struct HistoryRow: View {
@@ -437,8 +429,8 @@ struct HistoryRow: View {
                     .foregroundStyle(color)
                     .lineLimit(2)
             }
-            if line.tooLong {
-                Text("Over \(SpeechController.maxCharacters) characters: only “\(SpeechController.tooLongNotice)” was read.")
+            if let limit = line.tooLongFor {
+                Text("Over \(limit) characters: only “\(SpeechController.tooLongNotice)” was read.")
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .lineLimit(2)
@@ -470,6 +462,8 @@ struct SpeakBox: NSViewRepresentable {
     @Binding var text: String
     /// Changes whenever the box should take keyboard focus.
     let focusRequest: Int
+    /// Changes whenever all the text should be selected.
+    let selectRequest: Int
     let onSubmit: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -509,14 +503,22 @@ struct SpeakBox: NSViewRepresentable {
             context.coordinator.lastFocusRequest = focusRequest
             DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) }
         }
+        if context.coordinator.lastSelectRequest != selectRequest {
+            context.coordinator.lastSelectRequest = selectRequest
+            DispatchQueue.main.async { textView.selectAll(nil) }
+        }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: SpeakBox
         weak var textView: NSTextView?
         var lastFocusRequest = -1
+        var lastSelectRequest: Int
 
-        init(_ parent: SpeakBox) { self.parent = parent }
+        init(_ parent: SpeakBox) {
+            self.parent = parent
+            lastSelectRequest = parent.selectRequest
+        }
 
         func textDidChange(_ notification: Notification) {
             guard let textView else { return }

@@ -28,8 +28,18 @@ struct Settings: Codable, Equatable, Sendable {
     var checkForUpdates = true
     /// The first-launch "Install the boom command?" question was answered (either way) (0.7.0).
     var boomPromptAnswered = false
+    /// Settings ▸ General (0.12.1): the longest message read aloud, how many may speak at once, and
+    /// whether a failed cloud voice is replaced by the macOS voice.
+    var maxCharacters = SpeakingLimits.standardLength
+    var maxTogether = SpeakingLimits.mostTogether
+    var cloudFallback = true
 
     init() {}
+
+    /// What's in settings.json, for `boom`, which must not touch the file.
+    static func saved(at url: URL) -> Settings {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Settings.self, from: $0) } ?? Settings()
+    }
 
     // Missing keys fall back to defaults, so hand-edited or older files still load.
     init(from decoder: Decoder) throws {
@@ -45,6 +55,9 @@ struct Settings: Codable, Equatable, Sendable {
         compactFrame = try c.decodeIfPresent(String.self, forKey: .compactFrame)
         checkForUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkForUpdates) ?? checkForUpdates
         boomPromptAnswered = try c.decodeIfPresent(Bool.self, forKey: .boomPromptAnswered) ?? boomPromptAnswered
+        maxCharacters = SpeakingLimits.length(try c.decodeIfPresent(Int.self, forKey: .maxCharacters))
+        maxTogether = SpeakingLimits.together(try c.decodeIfPresent(Int.self, forKey: .maxTogether))
+        cloudFallback = try c.decodeIfPresent(Bool.self, forKey: .cloudFallback) ?? cloudFallback
         // 0.3.4 saved "keepOnTop"; Compact and Pin replaced it.
         let legacy = try decoder.container(keyedBy: LegacyKeys.self)
         compact = try c.decodeIfPresent(Bool.self, forKey: .compact)
@@ -52,6 +65,32 @@ struct Settings: Codable, Equatable, Sendable {
     }
 
     private enum LegacyKeys: String, CodingKey { case keepOnTop }
+}
+
+/// What Settings ▸ General allows (0.12.1). The defaults are what was fixed before.
+enum SpeakingLimits {
+    static let standardLength = 800
+    /// Any length, up to the most any provider takes (ElevenLabs Flash).
+    static let lengths = 1...40_000
+    /// Every provider with a published limit takes this much. DeepSeek is the tightest: 10,000
+    /// characters, a Chinese one counted as two. Past a provider's limit, its voice fails.
+    static let safeLength = 5000
+    /// Never more than 10, so a runaway script can't start dozens of voices.
+    static let mostTogether = 10
+
+    static func length(_ value: Int?) -> Int { min(max(value ?? standardLength, lengths.lowerBound), lengths.upperBound) }
+    /// The length someone typed ("1,500"), or nil if it isn't one.
+    static func length(typed: String) -> Int? {
+        let digits = typed.filter { !$0.isWhitespace && !",.'’".contains($0) }
+        guard digits.allSatisfy(\.isASCII), let value = Int(digits), lengths.contains(value) else { return nil }
+        return value
+    }
+    static func together(_ value: Int?) -> Int { min(max(value ?? mostTogether, 1), mostTogether) }
+
+    /// Why a message was refused: `count` others are speaking, and that's the most allowed.
+    static func full(_ count: Int) -> String {
+        count == 1 ? "Someone else is already speaking" : "\(count) others are already speaking"
+    }
 }
 
 /// Names shown for voices instead of their IDs (0.9.0): built-in ones from the code, saved ones

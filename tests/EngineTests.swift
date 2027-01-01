@@ -772,6 +772,38 @@ func testController() async {
     await c.waitForCurrent()
     check(engine.texts == [SpeechController.tooLongNotice], "long text replaced by notice")
 
+    // Settings ▸ General (0.12.1): a longer limit, and no macOS voice after a cloud failure.
+    engine = FakeEngine(Array(repeating: .audio(2), count: 4))
+    (c, statuses) = makeController(engine, says: says, log: log)
+    for (limit, count) in [(3000, 3000), (3000, 3001), (400, 400), (400, 401)] {
+        c.maxCharacters = limit
+        c.speak(String(repeating: "a", count: count), engine: .cloud, voice: "")
+        await c.waitForCurrent()
+    }
+    check(engine.texts.map(\.count) == [3000, 39, 400, 39], "the chosen length is the limit (\(engine.texts.map(\.count)))")
+    check(SpeechController.audioCap(400) == 28_800_000 && SpeechController.audioCap(3000) == 108_000_000, "longer messages may bring more audio")
+    c.maxCharacters = 1500
+    check(c.maxAudioBytes == SpeechController.audioCap(1500) && SpeechController.audioCap(40_000) == 172_800_000, "the cap follows the setting, up to an hour")
+    engine = FakeEngine([.fail(.transport("x")), .audioThenFail(.transport("x")), .hang])
+    sink = SilentSink()
+    (c, statuses) = makeController(engine, sink: sink, says: says, log: log)
+    c.cloudFallback = false
+    c.audioTimeout = 0.3
+    let saysBeforeOff = says.all.count
+    for text in ["fails", "fails halfway", "goes quiet"] {
+        c.speak(text, engine: .cloud, voice: "")
+        await c.waitForCurrent()
+        check(statuses.all.last == LineStatus.failed("").label && (sink.stopped || sink.bytes.isEmpty), "no fallback: \(text) → \(statuses.all.last ?? "-")")
+    }
+    c.makeEngine = EngineFactory.make
+    c.environment = [:]
+    c.speak("no key", engine: .cloud, voice: "")
+    await c.waitForCurrent()
+    check(statuses.all.last == LineStatus.failed("").label && says.all.count == saysBeforeOff, "nor without a key; the macOS voice stays quiet")
+    c.speak("mac", engine: .say, voice: "")
+    await c.waitForCurrent()
+    check(says.all.last == "|mac", "the macOS voice itself still speaks")
+
     // Mute: refuses, stops current, persists.
     engine = FakeEngine([.hang])
     sink = SilentSink()
@@ -833,7 +865,7 @@ func testSpeakTogether() async {
 
     // At most 10; a speaker already among them can still replace its own message.
     (c, statuses) = make()
-    check(SpeechController.maxTogether == 10, "ten at most")
+    check(c.maxTogether == 10, "ten at most")
     let ids = (0..<10).map { id(c.speak("m", engine: .cloud, voice: "", speaker: "agent \($0)")) }
     check(c.speak("one too many", engine: .cloud, voice: "", speaker: "agent 10") == .busy, "the 11th speaker is refused")
     let again = id(c.speak("newer", engine: .cloud, voice: "", speaker: "agent 3"))
@@ -844,6 +876,22 @@ func testSpeakTogether() async {
     await settle()
     check(statuses.all.values.allSatisfy { $0 == .interrupted }, "Mute stops everyone")
     c.setMuted(false)
+
+    // Fewer, if chosen in Settings (0.12.1). Lowering it cuts nobody off.
+    (c, statuses) = make()
+    c.maxTogether = 2
+    let two = ["A", "B"].map { id(c.speak("m", engine: .cloud, voice: "", speaker: $0)) }
+    check(c.speak("m", engine: .cloud, voice: "", speaker: "C") == .busy, "the 3rd of 2 is refused")
+    c.maxTogether = 1
+    await settle()
+    check(two.allSatisfy { statuses.all[$0] == .speaking }, "lowering the limit cuts nobody off")
+    check(c.speak("newer", engine: .cloud, voice: "", speaker: "A") != .busy, "and A can still replace its own")
+    c.stop()
+    await settle()
+    check(c.speak("m", engine: .cloud, voice: "", speaker: "A") != .busy
+          && c.speak("m", engine: .cloud, voice: "", speaker: "B") == .busy, "one at a time")
+    c.stop()
+    check(SpeakingLimits.full(1) == "Someone else is already speaking" && SpeakingLimits.full(3) == "3 others are already speaking", "and the refusal counts right")
 
     // A finished message frees its place.
     let quick = makeController(FakeEngine([]), says: says, log: log).0
@@ -1096,6 +1144,17 @@ func testSocketAndBinary(binary: String) async {
     check(r.0 == 0 && got.all.last?.hasPrefix("stop") == true, "--stop")
     r = await runProcess(boom, ["--dry-run", "## hi"], env: env)
     check(r.0 == 0 && r.1.contains("text:   hi") && got.all.last?.hasPrefix("stop") == true, "--dry-run sends nothing")
+    // It knows the length chosen in Settings, without the app (0.12.1).
+    let dryHome = FileManager.default.temporaryDirectory.appendingPathComponent("boom-dry-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: dryHome, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dryHome) }
+    let long = String(repeating: "a", count: 1200)
+    let dryEnv = env.merging(["SONIC_BOOM_HOME": dryHome.path]) { $1 }
+    r = await runProcess(boom, ["--dry-run", long], env: dryEnv)
+    check(r.1.contains(SpeechController.tooLongNotice), "--dry-run: too long by default")
+    try? Data(#"{"maxCharacters":1500}"#.utf8).write(to: dryHome.appendingPathComponent("settings.json"))
+    r = await runProcess(boom, ["--dry-run", long], env: dryEnv)
+    check(r.1.contains(long), "--dry-run: not with a longer limit chosen")
     r = await runProcess(boom, ["--bogus"], env: env)
     check(r.0 == 2, "usage error → exit 2")
     r = await runProcess(binary, ["--cli", "--help"], env: env)
@@ -1442,6 +1501,18 @@ func testHomeAndSettings() {
     try? Data("{not json".utf8).write(to: home.settingsURL)
     let bad = SettingsStore(url: home.settingsURL)
     check(bad.recoveredFromBadFile && bad.settings == Settings(), "bad file → defaults")
+
+    // Settings ▸ General (0.12.1).
+    func decoded(_ json: String) -> Settings? { try? JSONDecoder().decode(Settings.self, from: Data(json.utf8)) }
+    let older = decoded("{}")
+    check(older?.maxCharacters == 800 && older?.maxTogether == 10 && older?.cloudFallback == true, "an older file keeps how it was")
+    let chosen = decoded(#"{"maxCharacters":3000,"maxTogether":4,"cloudFallback":false}"#)
+    check(chosen?.maxCharacters == 3000 && chosen?.maxTogether == 4 && chosen?.cloudFallback == false, "the choices are read")
+    let odd = decoded(#"{"maxCharacters":999999,"maxTogether":500}"#), low = decoded(#"{"maxTogether":0}"#)
+    check(odd?.maxCharacters == 40_000 && odd?.maxTogether == 10 && low?.maxTogether == 1, "a hand-edited file can't go past what's allowed")
+    let typed = ["1": 1, "1,500": 1500, " 2 000 ": 2000, "40000": 40_000]
+    check(typed.allSatisfy { SpeakingLimits.length(typed: $0) == $1 }, "any length up to 40,000 can be typed")
+    check(["", "0", "-5", "40001", "abc", "8e2", "٨٠٠", "99999999999999999999"].allSatisfy { SpeakingLimits.length(typed: $0) == nil }, "anything else can't")
     check(FileManager.default.fileExists(atPath: home.settingsURL.path + ".bad"), "bad file kept as settings.json.bad")
     try? FileManager.default.removeItem(at: root)
 }

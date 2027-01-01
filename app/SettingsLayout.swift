@@ -6,7 +6,7 @@ import SwiftUI
 
 /// The Settings pages, in sidebar order.
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case providers, voices, general, about
+    case general, providers, voices, about
 
     var id: String { rawValue }
 

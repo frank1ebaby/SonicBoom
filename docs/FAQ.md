@@ -19,6 +19,8 @@
 
 **Using it**
 - [What can the window do?](#what-can-the-window-do)
+- [What can I change in Settings ▸ General?](#what-can-i-change-in-settings--general)
+- [How long can a message be with each provider?](#how-long-can-a-message-be-with-each-provider)
 - [Why is Sonic Boom still running after I close its window?](#why-is-sonic-boom-still-running-after-i-close-its-window)
 - [What can `boom` do?](#what-can-boom-do)
 - [Can several agents speak at once?](#can-several-agents-speak-at-once)
@@ -105,6 +107,9 @@ If a cloud voice fails, or goes quiet for 5 seconds, the message is spoken with 
 voice instead, so nothing is lost. The window says so in orange, and Recent shows why the cloud
 voice didn't work.
 
+You can turn this off in **Settings ▸ General**. Then a message that fails isn't spoken at all, and
+`boom` can't tell your agent, because it has already finished by then.
+
 ### The macOS voice skips Chinese (or another language).
 
 Each macOS voice reads its own language. **System default** may be an English voice that skips
@@ -180,7 +185,40 @@ your password and click **Always Allow** ("Allow" alone asks again at every laun
   every desktop. Apps in full screen cover it.
 - **Mute** silences everything, including `boom`, until you unmute.
 - **Recent** shows the last 10 messages and which agent sent each, in memory only.
-- Messages can be up to 800 characters.
+- Messages can be up to 800 characters, or another limit you choose.
+
+### What can I change in Settings ▸ General?
+
+**The defaults are recommended.** Change them only if you know you need to; **Restore Defaults** brings
+them back.
+
+- **Longest message:** 800 characters by default, not counting markdown. Type any number up to 40,000.
+  Of a longer message you only hear "This message is too long to read aloud." Two things to know before
+  raising it: cloud voices charge by length, and each provider
+  [has its own limit](#how-long-can-a-message-be-with-each-provider).
+- **Speaking at once:** 10 by default. When that many are speaking, the next agent is told to try again
+  in a moment; it doesn't wait its turn. What you type in the window counts too.
+- **Use the macOS voice when a cloud voice fails:** see
+  [What happens if a cloud voice fails?](#what-happens-if-a-cloud-voice-fails)
+- **Open at login:** off by default. Sonic Boom starts in the menu bar, without opening its window. With Compact and
+  Pin on, the small window does open.
+- **boom command:** installs or removes `boom`.
+
+### How long can a message be with each provider?
+
+Up to 5,000 characters is fine with every provider that publishes a limit (checked in January 2027):
+
+| Engine | Longest message |
+| :--- | :--- |
+| macOS built-in voice | No limit |
+| DeepSeek | 10,000 characters; a Chinese character counts as two |
+| ElevenLabs Flash v2.5 | 40,000 characters |
+| ElevenLabs Multilingual v2 | 10,000 characters |
+| Doubao | Not published for the connection Sonic Boom uses |
+
+If you allow more than your provider does, it refuses the message. The macOS voice then reads it,
+unless you turned that off, and Recent shows why. Long messages also take long to hear: 5,000
+characters of English is about five minutes.
 
 ### Why is Sonic Boom still running after I close its window?
 
@@ -207,7 +245,7 @@ boom --help                        # everything else
 
 ### Can several agents speak at once?
 
-Yes, up to 10. Each agent session has its own voice channel: agents talk over each other, and a new
+Yes, up to 10, or fewer if you choose so in **Settings ▸ General**. Each agent session has its own voice channel: agents talk over each other, and a new
 message interrupts only the same agent's older one. **Stop** and **Mute** silence everyone;
 `boom --stop --from jarvis` stops only the agent speaking as `jarvis`.
 
@@ -217,7 +255,7 @@ message interrupts only the same agent's older one. **Stop** and **Mute** silenc
   Stop hook in the ChatGPT app, when two conversations share a folder.
 - **Agents that type in the window** share its text box, so they do interrupt each other.
 - **Cloud voices** may limit how many messages run at once. The provider sets that limit; a message
-  over it is spoken with the macOS voice instead.
+  over it is spoken with the macOS voice instead, unless you turned that off.
 
 ### Can I mute just one agent?
 
@@ -327,7 +365,7 @@ Settings and saved keys are kept. **Settings ▸ About** shows what's new in the
 ### Can other programs make Sonic Boom speak?
 
 Yes: any program running as you can use `boom`, and so can spend your cloud credits. Other user
-accounts on the Mac can't. Messages are capped at 800 characters, and **Mute** stops everything.
+accounts on the Mac can't. Messages are capped at 800 characters, or the limit you choose, and **Mute** stops everything.
 
 ### How do I uninstall?
 
@@ -358,6 +396,7 @@ tests/test_voice_list.sh       # picking voices with the arrow keys (shows a win
 tests/test_menu_bar.sh         # the menu bar icon, and closing the window (shows the app)
 tests/test_settings.sh         # every Settings page, in one window size (shows the app)
 tests/test_sessions.sh         # several sessions at once, and muting one (shows the app)
+tests/test_login.sh            # starting at login, without touching your login items (shows the app)
 ```
 
 Releases are built with `scripts/package.sh`, which signs and zips the tagged version. There are no

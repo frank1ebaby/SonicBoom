@@ -27,7 +27,7 @@ enum SettingsTest {
 
     static func main() {
         signal(SIGPIPE, SIG_IGN)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 40) { print("FAIL timed out"); exit(1) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { print("FAIL timed out"); exit(1) }
         Task { @MainActor in await run() }
         SonicBoomApp.main()
     }
@@ -56,8 +56,15 @@ enum SettingsTest {
         let model = BoomModel.shared
         await model.waitUntilReady()
         _ = await wait { NSApp.windows.contains { $0.isVisible && $0.title == "Sonic Boom" } }
-        model.openSettings(.providers)
+        // ⌘, itself, as people open it.
+        func commandComma() {
+            let menu = NSApp.mainMenu?.items.first?.submenu
+            menu?.items.firstIndex { $0.keyEquivalent == "," }.map { menu?.performActionForItem(at: $0) }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        commandComma()
         check(await wait { window != nil }, "Settings opens")
+        check(SettingsTab.allCases.first == .general && model.settingsTab == .general, "on General, the first page")
         guard let first = window else { return finish() }
         try? await Task.sleep(nanoseconds: 500_000_000)
         let size = first.frame.size
@@ -74,6 +81,103 @@ enum SettingsTest {
             }
         }
         NSApp.appearance = nil
+
+        // General (0.12.1): each choice works at once and is saved. The login item is a stand-in, so
+        // this Mac's own list stays as it is.
+        func saved() -> Settings { Settings.saved(at: model.home.settingsURL) }
+        check(model.maxCharacters == 800 && model.maxTogether == 10 && model.cloudFallback, "General starts as it always was")
+        model.maxCharacters = 3000; model.maxTogether = 1; model.cloudFallback = false
+        check(model.controller.maxCharacters == 3000 && model.controller.maxTogether == 1 && !model.controller.cloudFallback, "the choices work at once")
+        check(saved().maxCharacters == 3000 && saved().maxTogether == 1 && !saved().cloudFallback, "and are saved")
+        model.typedLength = "12,000"
+        check(model.maxCharacters == 12_000, "a typed length works at once")
+        model.typedLength = ""
+        check(model.maxCharacters == 12_000, "an empty field changes nothing")
+        model.typedLength = nil
+        model.settingsTab = .general
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        picture("general-long")
+        check(!model.speakingIsDefault, "not the defaults")
+        model.restoreSpeakingDefaults()
+        check(model.speakingIsDefault && saved().maxCharacters == 800 && saved().maxTogether == 10 && saved().cloudFallback, "Restore Defaults brings them back")
+        // The field itself: select it, type, and leave it.
+        func fields(_ view: NSView) -> [NSTextField] { ((view as? NSTextField).map { [$0] } ?? []) + view.subviews.flatMap(fields) }
+        let field = first.contentView.map(fields)?.first { $0.isEditable }
+        check(await wait { field?.stringValue == "800" }, "the field shows the default again")
+        first.makeFirstResponder(field)
+        (field?.currentEditor() as? NSTextView)?.insertText("650", replacementRange: NSRange(location: 0, length: 3))
+        check(await wait { model.maxCharacters == 650 }, "typing in the field works (\(model.maxCharacters))")
+        (field?.currentEditor() as? NSTextView)?.insertText("x", replacementRange: NSRange(location: 3, length: 0))
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        picture("general-typo")
+        first.makeFirstResponder(nil)
+        check(await wait { field?.stringValue == "650" && model.typedLength == nil } && model.maxCharacters == 650, "leaving it tidies up a typo (\(field?.stringValue ?? "no field"))")
+
+        // Return confirms: out of the field, with "Saved" for a moment. Not with a wrong number.
+        @MainActor func press(_ text: String, thenReturn field: NSTextField?) async {
+            first.makeFirstResponder(field)
+            let editor = field?.currentEditor() as? NSTextView
+            editor?.insertText(text, replacementRange: NSRange(location: 0, length: editor?.string.utf16.count ?? 0))
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: first.windowNumber,
+                                 context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36).map(first.sendEvent)
+            }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
+        check(await wait { !model.lengthSaved }, "Saved goes away")
+        await press("600", thenReturn: field)
+        check(field?.currentEditor() == nil && model.lengthSaved && model.maxCharacters == 600 && saved().maxCharacters == 600, "Return leaves the field and says Saved")
+        picture("general-saved")
+        check(await wait { !model.lengthSaved }, "for a moment")
+        await press("99999", thenReturn: field)
+        check(field?.currentEditor() != nil && !model.lengthSaved && model.maxCharacters == 600, "Return with a wrong number stays in the field")
+        picture("general-wrong")
+        first.makeFirstResponder(nil)
+        check(await wait { field?.stringValue == "600" } && !model.lengthSaved, "leaving it then brings the last number back")
+
+        var login = LoginItem.State.off
+        struct Refused: LocalizedError { var errorDescription: String? { "not allowed" } }
+        model.loginItem = LoginItem(state: { login }, turnOn: { login = .on }, turnOff: { login = .off })
+        model.setOpenAtLogin(true)
+        check(model.loginItemState == .on, "Open at login turns on")
+        login = .off; model.refreshLoginItem()
+        check(model.loginItemState == .off, "follows a change in System Settings")
+        model.loginItem.turnOn = { login = .needsApproval; throw Refused() }
+        model.setOpenAtLogin(true)
+        check(model.loginItemState == .needsApproval && model.loginItemMessage == nil, "asks for approval when macOS wants it")
+        model.settingsTab = .general
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        picture("general-approval")
+        model.setOpenAtLogin(false)
+        model.loginItem.turnOn = { throw Refused() }
+        model.setOpenAtLogin(true)
+        check(model.loginItemState == .off && model.loginItemMessage?.contains("not allowed") == true, "and says why it didn't work")
+        model.loginItemMessage = nil
+
+        // The text box: what isn't spoken stays, selected, and the counter counts what would be read.
+        model.engine = .say
+        model.maxCharacters = 400; model.maxTogether = 1
+        model.draft = "**" + String(repeating: "a", count: 399) + "**"
+        check(model.draftLength == 399, "the counter ignores markdown (\(model.draftLength))")
+        model.muted = true
+        model.draft = "Keep me"
+        model.speakDraft()
+        let main = NSApp.windows.first { $0.isVisible && $0.title == "Sonic Boom" }
+        func textView(_ view: NSView) -> NSTextView? { (view as? NSTextView) ?? view.subviews.lazy.compactMap(textView).first }
+        let box = main?.contentView.flatMap(textView)
+        check(await wait { box?.selectedRange() == NSRange(location: 0, length: 7) } && model.draft == "Keep me", "muted: the text stays, selected")
+        model.muted = false
+        model.controller.runSay = { _, _ in try await Task.sleep(nanoseconds: 60_000_000_000) }
+        model.controller.speak("someone else", engine: .say, voice: "", speaker: "other")
+        model.speakDraft()
+        check(model.draft == "Keep me" && model.statusIsError, "and when no more may speak (\(model.status))")
+        model.controller.stop()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        model.speakDraft()
+        check(model.draft.isEmpty && model.isSpeaking, "spoken text is cleared")
+        model.controller.stop()
+        model.maxCharacters = 800; model.maxTogether = 10; model.cloudFallback = true
 
         // About shows the icon in its own violet, whatever icon style this Mac uses.
         let small = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 100, pixelsHigh: 100, bitsPerSample: 8, samplesPerPixel: 4,
@@ -117,7 +221,7 @@ enum SettingsTest {
         func table(_ view: NSView) -> NSTableView? { (view as? NSTableView) ?? view.subviews.lazy.compactMap(table).first }
         if let list = first.contentView.flatMap(table) {
             first.makeFirstResponder(list)
-            list.selectRowIndexes([1], byExtendingSelection: false)
+            list.selectRowIndexes([2], byExtendingSelection: false)
             check(await wait { model.settingsTab == .voices }, "the sidebar changes the page (\(model.settingsTab.title))")
             list.deselectAll(nil)
             try? await Task.sleep(nanoseconds: 300_000_000)
@@ -154,6 +258,16 @@ enum SettingsTest {
         check(await wait { window == nil }, "it closes")
         model.openSettings(.about)
         check(await wait { window?.frame.size == size && model.settingsTab == .about }, "and opens again on About, the same size")
+        commandComma()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        check(model.settingsTab == .about, "⌘, keeps the page while Settings is open (\(model.settingsTab.title))")
+        window?.performClose(nil)
+        _ = await wait { window == nil }
+        try? await Task.sleep(nanoseconds: 500_000_000)   // no one is faster than that
+        commandComma()
+        check(await wait { window?.frame.size == size } && model.settingsTab == .general, "but after closing it opens on General")
+        try? await Task.sleep(nanoseconds: 50_000_000)   // nothing to capture in its very first moment
+        picture("reopened")
         finish()
     }
 
