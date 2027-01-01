@@ -7,6 +7,7 @@
 // Build: scripts/build.sh (swiftc, no Xcode project).
 
 import AppKit
+import Combine
 import SwiftUI
 
 // MARK: - Entry
@@ -35,8 +36,8 @@ struct SpokenLine: Identifiable {
     /// Which agent sent it, when known (0.10.0).
     let from: String?
     var status: LineStatus
-    /// Over the length limit: only the short notice was read (0.8.0).
-    var tooLong = false
+    /// The length limit it was over, if it was: only the short notice was read (0.8.0).
+    var tooLongFor: Int?
     /// The caller's session ID, if it gave one (0.12.0). For programs only, never shown.
     var session: String?
 
@@ -95,7 +96,9 @@ final class BoomModel: ObservableObject {
     }
     /// Text box contents. Kept here rather than in view @State: the Command Line Tools
     /// toolchain lacks the SwiftUI macro plugin that @State needs.
-    @Published var draft = ""
+    @Published var draft = "" { didSet { draftLength = TextCleaner.clean(draft).count } }
+    /// How long the draft is once cleaned up, which is what the limit counts (0.12.1).
+    private(set) var draftLength = 0
     @Published private(set) var lines: [SpokenLine] = []
     @Published private(set) var status = "Loading your shell settings…"
     @Published private(set) var statusIsError = false
@@ -107,6 +110,90 @@ final class BoomModel: ObservableObject {
     @Published private(set) var keySources: [EngineKind: KeySource] = [:]
     /// The latest Save, Remove or Test result per engine, shown on the Settings page.
     @Published private(set) var keyMessages: [EngineKind: KeyMessage] = [:]
+    // MARK: Settings ▸ General (0.12.1)
+
+    @Published var maxCharacters: Int {
+        didSet {
+            controller.maxCharacters = maxCharacters
+            store.update { [maxCharacters] in $0.maxCharacters = maxCharacters }
+        }
+    }
+    /// What's typed in the Longest message field while it's being edited; a valid number counts at once.
+    @Published var typedLength: String? {
+        didSet {
+            if let value = typedLength.flatMap(SpeakingLimits.length(typed:)), value != maxCharacters { maxCharacters = value }
+        }
+    }
+    /// "Saved" beside the field, for a moment after a number was entered.
+    @Published private(set) var lengthSaved = false
+    private var lengthBefore: Int?
+    private var savedNotice = 0
+
+    private var returnPressed = false
+
+    /// Return: leaves the field, so it's clear the number counts. A wrong one stays, with the warning.
+    func submitLength() {
+        returnPressed = true
+        // A moment later: macOS ends the editing and then selects the number again.
+        DispatchQueue.main.async { [self] in
+            returnPressed = false
+            if let typedLength, SpeakingLimits.length(typed: typedLength) == nil { return }
+            lengthBefore = nil
+            typedLength = nil
+            settingsWindow?.makeFirstResponder(nil)
+            showLengthSaved()
+        }
+    }
+
+    func editingLength(_ began: Bool) {
+        if began {
+            lengthBefore = maxCharacters
+            return
+        }
+        // A moment later: the field hands over its text once more as it ends.
+        DispatchQueue.main.async { [self] in
+            guard !returnPressed else { return }
+            typedLength = nil
+            if let lengthBefore, lengthBefore != maxCharacters { showLengthSaved() }
+            lengthBefore = nil
+        }
+    }
+
+    private func showLengthSaved() {
+        lengthSaved = true
+        savedNotice += 1
+        let notice = savedNotice
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [self] in
+            if notice == savedNotice { lengthSaved = false }
+        }
+    }
+
+    var speakingIsDefault: Bool {
+        maxCharacters == SpeakingLimits.standardLength && maxTogether == SpeakingLimits.mostTogether && cloudFallback
+    }
+    func restoreSpeakingDefaults() {
+        typedLength = nil
+        maxCharacters = SpeakingLimits.standardLength
+        maxTogether = SpeakingLimits.mostTogether
+        cloudFallback = true
+    }
+    @Published var maxTogether: Int {
+        didSet {
+            controller.maxTogether = maxTogether
+            store.update { [maxTogether] in $0.maxTogether = maxTogether }
+        }
+    }
+    @Published var cloudFallback: Bool {
+        didSet {
+            controller.cloudFallback = cloudFallback
+            store.update { [cloudFallback] in $0.cloudFallback = cloudFallback }
+        }
+    }
+    /// Open at login: what macOS says, and why changing it didn't work (LoginItem.swift).
+    var loginItem = LoginItem()
+    @Published var loginItemState = LoginItem.State.off
+    @Published var loginItemMessage: String?
+
     // MARK: Updates (0.5.1); the logic is in UpdateChecks.swift.
 
     /// This copy's version (Info.plist).
@@ -134,12 +221,15 @@ final class BoomModel: ObservableObject {
     @Published var releaseNotes: [ReleaseNotes.Release] = []
     @Published var releaseNotesLoading = false
     @Published var releaseNotesError: String?
-    /// The open Settings page, so "What's New" can open Settings ▸ About.
-    @Published var settingsTab: SettingsTab = .providers
+    /// The open Settings page, so "What's New" can open Settings ▸ About. Settings opens on General:
+    /// closing it goes back there (0.12.1).
+    @Published var settingsTab: SettingsTab = .general
     @Published var updateProgress: String?
 
     /// Bumped to ask the text box to take keyboard focus.
     @Published private(set) var focusRequest = 0
+    /// Bumped when the text stays because it wasn't spoken: it's selected, so typing replaces it.
+    @Published private(set) var selectRequest = 0
 
     /// Messages playing now, oldest first; several agents can speak at once (0.10.0). Kept apart from
     /// `lines`, which can be cleared or outgrown while a message still plays.
@@ -211,6 +301,12 @@ final class BoomModel: ObservableObject {
         muted = saved.muted
         compact = saved.compact
         checkForUpdates = saved.checkForUpdates
+        maxCharacters = saved.maxCharacters
+        maxTogether = saved.maxTogether
+        cloudFallback = saved.cloudFallback
+        controller.maxCharacters = saved.maxCharacters
+        controller.maxTogether = saved.maxTogether
+        controller.cloudFallback = saved.cloudFallback
         updateCache = Updates.loadCache(Updates.cacheURL(home: home))
         controller.onStatus = { [weak self] id, status in self?.lineChanged(id, status) }
         controller.fallbackVoice = { [weak self] text in self?.fallbackSayVoice(for: text) ?? "" }
@@ -469,6 +565,29 @@ final class BoomModel: ObservableObject {
         }
         mainWindow = window
         applyCompact(resize: compact)
+        if stayingHidden { hideAtLogin(window) }
+    }
+
+    /// Opened at login, Sonic Boom only goes to the menu bar (0.12.1). Compact and Pin does show its
+    /// window: it's there to be reached by agents.
+    func startedAtLogin() {
+        // macOS 27 opens no window then, by itself. Should another version open one, it's hidden.
+        stayingHidden = !compact
+        if stayingHidden, let mainWindow { hideAtLogin(mainWindow) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in
+            stayingHidden = false
+            if compact, !isWindowShown { showWindow(activate: false) }
+        }
+    }
+
+    private var stayingHidden = false
+
+    private func hideAtLogin(_ window: NSWindow) {
+        window.alphaValue = 0   // never seen, however long SwiftUI takes to show it
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
+            if stayingHidden { window.close() }   // unless it was asked for meanwhile
+            window.alphaValue = 1
+        }
     }
 
     /// The Settings window floats with the compact one, so it never opens hidden behind it.
@@ -484,6 +603,11 @@ final class BoomModel: ObservableObject {
         window.toolbar = NSToolbar()
         window.toolbarStyle = .unified
         window.titleVisibility = .hidden
+        settingsCloseWatch = NotificationCenter.default.publisher(for: NSWindow.willCloseNotification, object: window)
+            .sink { [weak self] _ in
+                self?.settingsTab = .general
+                self?.typedLength = nil
+            }
         // SwiftUI shows the title again on every page change. Hidden at once, not a moment later:
         // otherwise it flashes.
         settingsTitleWatch = window.observe(\.titleVisibility) { window, _ in
@@ -492,11 +616,12 @@ final class BoomModel: ObservableObject {
     }
 
     private var settingsTitleWatch: NSKeyValueObservation?
+    private var settingsCloseWatch: AnyCancellable?
 
     private weak var mainWindow: NSWindow?
     private weak var settingsWindow: NSWindow?
-    /// Makes the main window again after it was closed (0.11.0); SwiftUI's own action, handed over by
-    /// the window when it first appears.
+    /// Makes the main window again after it was closed (0.11.0), or for the first time after a start at
+    /// login; SwiftUI's own action, handed over by the app.
     var reopenWindow: (() -> Void)?
 
     /// Whether the main window is on screen (not closed or minimized).
@@ -504,6 +629,7 @@ final class BoomModel: ObservableObject {
 
     /// Shows the main window, wherever it went: closed, minimized or behind other apps (0.11.0).
     func showWindow(activate: Bool = true) {
+        stayingHidden = false
         if activate { NSApp.activate(ignoringOtherApps: true) }
         if let mainWindow, mainWindow.isVisible || mainWindow.isMiniaturized {
             mainWindow.deminiaturize(nil)
@@ -717,7 +843,8 @@ final class BoomModel: ObservableObject {
             let result = start(request.text ?? "", engine: engine, voice: voice,
                                caller: Caller(key: request.speaker ?? Caller.unknown.key,
                                               name: request.from.flatMap(VoiceNames.cleaned))).result
-            return BoomReply(ok: true, result: result, update: updateForReply(status: false))
+            return BoomReply(ok: true, result: result, speaking: result == "busy" ? speaking.count : nil,
+                             update: updateForReply(status: false))
         case .mute, .unmute:
             muted = request.cmd == .mute
             return BoomReply(ok: true, muted: muted, update: updateForReply(status: false))
@@ -749,6 +876,17 @@ final class BoomModel: ObservableObject {
         start(raw, engine: engine, voice: voice).result
     }
 
+    /// Speaks what's in the text box. Text that couldn't be spoken stays, to send again (0.12.1; only
+    /// a missing voice ID used to keep it).
+    func speakDraft() {
+        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        switch speak(draft) {
+        case "no-voice", "muted", "busy": selectRequest += 1
+        default: draft = ""
+        }
+        requestFocus()
+    }
+
     /// Starts a line for the window, or for a `boom` caller; returns the CLI result word and, when
     /// accepted, the line's id.
     private func start(_ raw: String, engine: EngineKind, voice rawVoice: String,
@@ -769,14 +907,14 @@ final class BoomModel: ObservableObject {
             return ("empty", nil)
         case .busy:
             // The caller is told; the window's status keeps showing what's playing.
-            if caller == nil { setStatus("\(SpeechController.maxTogether) others are already speaking.", error: true) }
+            if caller == nil { setStatus("\(SpeakingLimits.full(speaking.count)).", error: true) }
             return ("busy", nil)
         case .accepted(let id):
             let shown = voice.isEmpty ? (engine == .say ? "system voice" : engine.defaultVoice) : voice
             var line = SpokenLine(id: id, text: text, engine: engine, voice: shown, fromCLI: caller != nil,
                                   from: caller?.name, status: .speaking)
             line.session = caller?.session
-            line.tooLong = TextCleaner.clean(text).count > SpeechController.maxCharacters
+            if TextCleaner.clean(text).count > maxCharacters { line.tooLongFor = maxCharacters }
             lines.insert(line, at: 0)
             if lines.count > BoomModel.historyLimit { lines.removeLast(lines.count - BoomModel.historyLimit) }
             speaking.append(line)
@@ -791,7 +929,7 @@ final class BoomModel: ObservableObject {
         if speaking.count > 1 {
             setStatus("\(speaking.count) speaking at once.")
         // Without a key the macOS voice speaks at once: say so rather than "via Doubao".
-        } else if line.engine != .say, keySource(line.engine) == .none {
+        } else if line.engine != .say, keySource(line.engine) == .none, cloudFallback {
             setStatus("Speaking via the macOS built-in voice: no \(line.engine.label) key yet.")
         } else {
             setStatus("Speaking via \(line.engine.label).")
@@ -886,7 +1024,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.shared = self
-        MainActor.assumeIsolated { menuBarIcon = MenuBarIcon(model: .shared) }
+        let atLogin = LoginItem.startedApp(NSAppleEventManager.shared().currentAppleEvent)
+        MainActor.assumeIsolated {
+            menuBarIcon = MenuBarIcon(model: .shared)
+            if atLogin { BoomModel.shared.startedAtLogin() }
+        }
     }
 
     /// Closing the window keeps Sonic Boom in the menu bar, ready for `boom` (0.11.0; it used to quit).
@@ -910,6 +1052,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct SonicBoomApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @ObservedObject private var model = BoomModel.shared
+    @Environment(\.openWindow) private var openWindow
 
     init() {
         // macOS mustn't restore which windows were open: after a crash with only Settings open, it
@@ -919,6 +1062,8 @@ struct SonicBoomApp: App {
     }
 
     var body: some Scene {
+        // Handed over here, not by the window: opened at login, there has never been one (0.12.1).
+        let _ = model.reopenWindow = { [openWindow] in openWindow(id: "main") }
         Window("Sonic Boom", id: "main") {
             ContentView().environmentObject(model)
         }

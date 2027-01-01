@@ -40,16 +40,22 @@ enum SpeakReply: Equatable, Sendable {
     case accepted(UUID)
     case muted
     case empty
-    /// `SpeechController.maxTogether` others are already speaking (0.10.0).
+    /// `maxTogether` others are already speaking (0.10.0).
     case busy
 }
 
 @MainActor
 final class SpeechController {
-    nonisolated static let maxCharacters = 800
+    /// The longest message read aloud, after clean-up; of a longer one only the notice is read.
+    /// Chosen in Settings ▸ General (0.12.1), like the next two.
+    var maxCharacters = SpeakingLimits.standardLength {
+        didSet { maxAudioBytes = Self.audioCap(maxCharacters) }
+    }
     nonisolated static let tooLongNotice = "This message is too long to read aloud."
     /// At most this many speakers at once, so a runaway script can't start dozens of voices (0.10.0).
-    nonisolated static let maxTogether = 10
+    var maxTogether = SpeakingLimits.mostTogether
+    /// Whether the macOS voice reads a message that a cloud voice couldn't.
+    var cloudFallback = true
 
     /// The user's shell environment (credentials), loaded once by the app.
     var environment: [String: String] = [:]
@@ -68,9 +74,14 @@ final class SpeechController {
     var audioTimeout: TimeInterval = 5
 
     /// Most audio one message may bring: 10 minutes of 24 kHz 16-bit mono PCM, about twice what
-    /// 800 characters take at the slowest voice. A server that sends more is cut off and the message
+    /// 800 characters take at the slowest voice, and more if longer messages are allowed. A server that sends more is cut off and the message
     /// falls back to macOS say, so a misbehaving engine can't fill memory (security checklist 5.2).
     nonisolated static let defaultMaxAudioBytes = 10 * 60 * 24_000 * 2
+    /// Never more than an hour's worth (173 MB), whatever the length.
+    nonisolated static func audioCap(_ characters: Int) -> Int {
+        min(defaultMaxAudioBytes / SpeakingLimits.standardLength * max(characters, SpeakingLimits.standardLength),
+            6 * defaultMaxAudioBytes)
+    }
     var maxAudioBytes = SpeechController.defaultMaxAudioBytes
 
     let log: SpeechLog
@@ -116,9 +127,9 @@ final class SpeechController {
         if muted { return .muted }
         var cleaned = TextCleaner.clean(text)
         guard !cleaned.isEmpty else { return .empty }
-        let tooLong = cleaned.count > Self.maxCharacters
+        let tooLong = cleaned.count > maxCharacters
         if tooLong { cleaned = Self.tooLongNotice }
-        guard playing[speaker] != nil || playing.count < Self.maxTogether else { return .busy }
+        guard playing[speaker] != nil || playing.count < maxTogether else { return .busy }
 
         stop(speaker)
         let id = UUID()
@@ -170,11 +181,13 @@ final class SpeechController {
             return
         }
 
-        // Cloud engines: any failure, before or during the audio, switches to macOS say at once.
+        // Cloud engines: any failure, before or during the audio, switches to macOS say at once,
+        // unless that's turned off.
         let engine: PCMEngine
         do {
             engine = try makeEngine(kind, voice, environment)
         } catch {
+            guard cloudFallback else { return finish(.failed("\(error)")) }
             fallbackAt = Date()
             fellBackWith = fallbackVoice(text)
             await fallBack(text, voice: fellBackWith ?? "", sink: sink, because: "\(error)", finish: finish)
@@ -191,6 +204,7 @@ final class SpeechController {
                 return
             }
             let reason = (error as? SpeechError)?.description ?? "unexpected error"
+            guard cloudFallback else { return finish(.failed(reason)) }
             fallbackAt = Date()
             fellBackWith = fallbackVoice(text)
             await fallBack(text, voice: fellBackWith ?? "", sink: sink, because: reason, finish: finish)

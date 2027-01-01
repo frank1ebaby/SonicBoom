@@ -47,9 +47,10 @@ enum BoomCLI {
       --update         install the latest Sonic Boom release (keeps settings and keys)
       -h, --help       show this help
 
-    Several agents can speak at once (up to \(SpeechController.maxTogether)). A new message interrupts only the
+    Several agents can speak at once (up to \(SpeakingLimits.mostTogether)). A new message interrupts only the
     same agent's older one. If a cloud voice fails or goes quiet for 5 seconds, the
-    message is spoken with the macOS built-in voice instead.
+    message is spoken with the macOS built-in voice instead. Settings ▸ General can
+    change both, and the longest message that's read (\(SpeakingLimits.standardLength) characters).
     Exit codes: 0 ok · 1 error · 2 usage · 3 muted
     """
 
@@ -205,7 +206,8 @@ enum BoomCLI {
             print("engine: \(options.engine ?? "(app setting)")")
             print("voice:  \(options.voice ?? "(app setting)")")
             print("from:   \(Caller.find(from: options.from, session: options.session, environment: env).name ?? "(this terminal or program)")")
-            print("text:   \(cleaned.count > SpeechController.maxCharacters ? SpeechController.tooLongNotice : cleaned)")
+            let limit = Settings.saved(at: SonicBoomHome(environment: env).settingsURL).maxCharacters
+            print("text:   \(cleaned.count > limit ? SpeechController.tooLongNotice : cleaned)")
             return Exit.ok.rawValue
         }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Exit.ok.rawValue }
@@ -304,7 +306,7 @@ enum BoomCLI {
             if reply.result == "muted" { return fail("Sonic Boom is muted (boom --unmute)", .muted) }
             if reply.result == "session-muted" { return fail(MutedSessions.message, .muted) }
             if reply.result == "busy" {
-                return fail("\(SpeechController.maxTogether) others are already speaking; try again in a moment", .error)
+                return fail("\(SpeakingLimits.full(reply.speaking ?? SpeakingLimits.mostTogether)); try again in a moment", .error)
             }
             if reply.result == "no-voice" {
                 return fail("No voice ID set in Sonic Boom; pick one in the window or pass --tone", .error)

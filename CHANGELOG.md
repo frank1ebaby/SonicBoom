@@ -4,6 +4,22 @@ What's new in each version of Sonic Boom, newest first. Downloads are on the
 [Releases](https://github.com/frank1ebaby/SonicBoom/releases) page; Sonic Boom shows the same notes
 in **Settings ▸ About**.
 
+## 0.12.1
+
+### What's New
+
+- **General** is now the first page in Settings, with four new choices:
+  - **Longest message:** any number of characters you like, up to 40,000. The default stays 800.
+  - **Speaking at once:** from 1 to 10 agents. The default stays 10.
+  - **Use the macOS voice when a cloud voice fails:** on, as before, or off.
+  - **Open at login:** Sonic Boom starts in the menu bar, ready for your agents.
+
+### Fixes
+
+- Text typed in the window stays there if it can't be spoken because of Mute, or because too many are
+  speaking.
+- The character counter no longer counts markdown, which isn't read.
+
 ## 0.12.0
 
 ### What's New

@@ -1,5 +1,5 @@
-// Three of the Settings pages (⌘,): API Providers (keys for the cloud engines, saved in the macOS
-// login Keychain), Voices and General. The window around them is in SettingsLayout.swift.
+// Three of the Settings pages (⌘,): General, API Providers (keys for the cloud engines, saved in the
+// macOS login Keychain) and Voices. The window around them is in SettingsLayout.swift.
 // Every control has visible text that matches its accessibility name, for people and agents.
 
 import SwiftUI
@@ -436,14 +436,117 @@ struct GeneralSettings: View {
 
     var body: some View {
         Form {
+            speakingSection
+            startupSection
             boomSection
         }
-        .onAppear { model.refreshBoomLink() }
+        .onAppear {
+            model.refreshBoomLink()
+            model.refreshLoginItem()
+        }
         .task { await model.refreshBoomOnPath() }
-        // Back from Terminal, perhaps after running the command shown here.
+        // Back from Terminal or System Settings, perhaps after changing what's shown here.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshBoomLink()
+            model.refreshLoginItem()
             Task { await model.refreshBoomOnPath() }
+        }
+    }
+
+    private var speakingSection: some View {
+        Section {
+            HStack {
+                row("Longest message", "Of anything longer, you only hear “\(SpeechController.tooLongNotice)” Cloud voices charge by length.")
+                Spacer(minLength: 16)
+                TextField("", text: Binding(get: { model.typedLength ?? String(model.maxCharacters) },
+                                            // The field may hand over the saved number again, late.
+                                            set: { model.typedLength = $0 == String(model.maxCharacters) ? nil : $0 }),
+                          onEditingChanged: { model.editingLength($0) })
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .labelsHidden()
+                    .frame(width: 72)
+                    .onSubmit { model.submitLength() }
+                    .accessibilityLabel("Longest message, in characters")
+                Text("characters")
+            }
+            .overlay(alignment: .bottomTrailing) {   // under the field, so nothing moves
+                if model.lengthSaved {
+                    Label("Saved", systemImage: "checkmark.circle.fill")
+                        .font(.callout).foregroundStyle(.green)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: model.lengthSaved)
+            if let warning = lengthWarning {
+                Text(warning)
+                    .font(.callout).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Picker(selection: $model.maxTogether) {
+                ForEach(1...SpeakingLimits.mostTogether, id: \.self) { Text("\($0)").tag($0) }
+            } label: {
+                row("Speaking at once", "When this many are speaking, the next one is told to try again later. It doesn't wait its turn.")
+            }
+            .accessibilityLabel("Speaking at once")
+            Toggle(isOn: $model.cloudFallback) {
+                row("Use the macOS voice when a cloud voice fails", "When off, a message that fails isn't spoken. Recent shows why.")
+            }
+            .accessibilityLabel("Use the macOS voice when a cloud voice fails")
+        } header: {
+            Text("Speaking")
+        } footer: {
+            HStack(alignment: .firstTextBaseline) {
+                Text("The defaults are recommended: \(SpeakingLimits.standardLength) characters, \(SpeakingLimits.mostTogether) at once, macOS voice on. Change them only if you know you need to.")
+                    .settingsNote()
+                Spacer(minLength: 16)
+                Button("Restore Defaults") { model.restoreSpeakingDefaults() }
+                    .disabled(model.speakingIsDefault)
+            }
+        }
+    }
+
+    private var lengthWarning: String? {
+        if let typed = model.typedLength, SpeakingLimits.length(typed: typed) == nil {
+            return "Enter a number from \(SpeakingLimits.lengths.lowerBound) to \(SpeakingLimits.lengths.upperBound.formatted())."
+        }
+        guard model.maxCharacters > SpeakingLimits.safeLength else { return nil }
+        return "Some cloud voices refuse a message this long. Then \(model.cloudFallback ? "the macOS voice reads it" : "nothing is spoken")."
+    }
+
+    private var startupSection: some View {
+        Section {
+            Toggle(isOn: Binding(get: { model.loginItemState != .off }, set: { model.setOpenAtLogin($0) })) {
+                row("Open at login", model.compact ? "Your agents can speak as soon as you log in."
+                                                   : "Starts in the menu bar, without opening the window.")
+            }
+            .disabled(model.isTemporaryLocation)
+            .accessibilityLabel("Open at login")
+            if model.loginItemState == .needsApproval {
+                HStack {
+                    Text("macOS needs your OK: turn on Sonic Boom in System Settings ▸ General ▸ Login Items.")
+                        .font(.callout).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Open Login Items") { LoginItem.openSystemSettings() }
+                }
+            }
+            if let message = model.loginItemMessage {
+                Text(message)
+                    .font(.callout).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+        } header: {
+            Text("Startup")
+        }
+    }
+
+    private func row(_ title: String, _ note: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            Text(note).settingsNote()
         }
     }
 
