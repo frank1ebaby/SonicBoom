@@ -4,3 +4,5 @@ build/
 .env.*
 private/
 dist/
+.agents/
+.claude/
