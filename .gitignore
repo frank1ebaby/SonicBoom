@@ -4,5 +4,8 @@ build/
 .env.*
 private/
 dist/
+.archive/
+.iteration/
+project.md
 .agents/
 .claude/
