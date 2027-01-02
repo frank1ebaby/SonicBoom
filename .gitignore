@@ -4,5 +4,11 @@ build/
 .env.*
 private/
 dist/
-.agents/
-.claude/
+.archive/
+.iteration/
+project.md
+# Agent settings can hold local paths and permissions, so only the shared skills are tracked.
+.agents/*
+!.agents/skills/
+.claude/*
+!.claude/skills
