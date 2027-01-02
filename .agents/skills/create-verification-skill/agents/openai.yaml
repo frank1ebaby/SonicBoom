@@ -1,0 +1,6 @@
+interface:
+  display_name: "Create Verification Skill"
+  short_description: "Build a project-local Codex verification skill"
+  default_prompt: "Use $create-verification-skill to build or extend this project's verification skill."
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verify Sonic Boom Speech"
+  short_description: "Check actual Mac playback against local transcription"
+  default_prompt: "Use $verify-boom-speech to check whether Sonic Boom spoke the expected sentence."
